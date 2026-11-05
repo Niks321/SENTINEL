@@ -31,7 +31,24 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
+functions/.env
+functions/.env.*
+
+# local Firebase state
+.firebase/
+firebase-debug.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# generated project artifacts
+graphify-out/
+package-lock.backup.json
+/SENTINEL/
 
 # typescript
 *.tsbuildinfo

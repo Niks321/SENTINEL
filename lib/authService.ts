@@ -1,0 +1,189 @@
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  signOut,
+  reload,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import * as Crypto from 'expo-crypto';
+import { db, isFirebaseConfigured } from './firebase';
+import { auth, ensureAuthPersistence } from './firebaseAuth';
+import { endLiveLocation } from './liveLocationService';
+import { isResponderEmail } from './portalAccess';
+
+export type CitizenProfile = {
+  fullName: string;
+  firstName: string;
+  lastName: string;
+  middleName?: string;
+  nameExtension?: string;
+  email: string;
+  phone: string;
+  address: string;
+  municipality: string;
+  barangay: string;
+  street: string;
+  supportNeeds?: string[];
+};
+
+function requireServices() {
+  if (!isFirebaseConfigured || !auth || !db) {
+    throw new Error('Firebase is not configured. Add your Firebase web app values to the project .env file.');
+  }
+  return { auth, db };
+}
+
+export async function login(email: string, password: string) {
+  const { auth: firebaseAuth } = requireServices();
+  await ensureAuthPersistence();
+  const credential = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
+  return credential.user;
+}
+
+export async function register(profile: CitizenProfile, password: string) {
+  const { auth: firebaseAuth, db: firestore } = requireServices();
+  if (isResponderEmail(profile.email)) {
+    throw new Error('This email is reserved for responder access. Use a different email to register as a citizen.');
+  }
+  const normalize = (value?: string) => (value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const identity = [profile.firstName, profile.middleName, profile.lastName, profile.nameExtension].map(normalize).join('|');
+  const identityKey = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, identity);
+  const credential = await createUserWithEmailAndPassword(firebaseAuth, profile.email.trim().toLowerCase(), password);
+  const identityRef = doc(firestore, 'registrationIdentityClaims', identityKey);
+  try {
+    const batch = writeBatch(firestore);
+    batch.set(identityRef, { uid: credential.user.uid, createdAt: serverTimestamp() });
+    batch.set(doc(firestore, 'users', credential.user.uid), {
+      ...profile,
+      email: profile.email.trim().toLowerCase(),
+      fullName: profile.fullName.trim(),
+      role: 'citizen',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    const deleted = await credential.user.delete().then(() => true).catch(() => false);
+    if (!deleted) await signOut(firebaseAuth).catch(() => undefined);
+    const code = (error as { code?: string })?.code;
+    if (code === 'permission-denied') throw new Error('Firebase denied saving this registration. Deploy the latest Firestore rules; if they are current, these personal details may already be registered.');
+    if (code === 'unavailable' || code === 'deadline-exceeded' || code === 'cancelled') throw new Error('Could not reach Firestore to save your registration. Check the phone internet connection and try again.');
+    throw error;
+  }
+  await updateProfile(credential.user, { displayName: profile.fullName.trim() }).catch(() => undefined);
+  await signOut(firebaseAuth);
+  return credential.user;
+}
+
+export async function resendVerificationEmail() {
+  const firebaseAuth = auth;
+  if (!firebaseAuth?.currentUser) throw new Error('Sign in to resend your verification email.');
+  await sendEmailVerification(firebaseAuth.currentUser);
+}
+
+export async function refreshEmailVerification() {
+  const firebaseAuth = auth;
+  if (!firebaseAuth?.currentUser) return false;
+  const currentUser = firebaseAuth.currentUser;
+  await reload(currentUser);
+  if (currentUser.emailVerified) await currentUser.getIdToken(true);
+  return currentUser.emailVerified;
+}
+
+export async function reserveExistingProfileIdentity(user: User) {
+  if (!db) return;
+  try {
+    const profileSnapshot = await getDoc(doc(db, 'users', user.uid));
+    if (!profileSnapshot.exists()) return;
+    const profile = profileSnapshot.data();
+    const normalize = (value?: unknown) => (typeof value === 'string' ? value : '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+    const identity = [profile.firstName, profile.middleName, profile.lastName, profile.nameExtension].map(normalize).join('|');
+    if (!normalize(profile.firstName) || !normalize(profile.lastName)) return;
+    const identityKey = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, identity);
+    await setDoc(doc(db, 'registrationIdentityClaims', identityKey), { uid: user.uid, createdAt: serverTimestamp() });
+  } catch {
+    // Existing accounts remain usable if their identity was already claimed or a rules deploy is pending.
+  }
+}
+
+export async function getCitizenProfile(user: User): Promise<CitizenProfile> {
+  const { db: firestore } = requireServices();
+  const snapshot = await getDoc(doc(firestore, 'users', user.uid));
+  if (!snapshot.exists()) throw new Error('Your account profile was not found. Please contact support.');
+  const data = snapshot.data();
+  return {
+    fullName: data.fullName ?? user.displayName ?? '',
+    firstName: data.firstName ?? '',
+    lastName: data.lastName ?? '',
+    middleName: data.middleName ?? '',
+    nameExtension: data.nameExtension ?? '',
+    email: data.email ?? user.email ?? '',
+    phone: data.phone ?? '',
+    address: data.address ?? '',
+    municipality: data.municipality ?? '',
+    barangay: data.barangay ?? '',
+    street: data.street ?? '',
+    supportNeeds: Array.isArray(data.supportNeeds) ? data.supportNeeds.filter((item): item is string => typeof item === 'string') : [],
+  };
+}
+
+export async function saveCitizenProfile(user: User, profile: CitizenProfile) {
+  const { db: firestore } = requireServices();
+  const name = [profile.firstName, profile.middleName, profile.lastName, profile.nameExtension].map(value => value?.trim() ?? '').filter(Boolean).join(' ') || profile.fullName.trim();
+  const address = profile.street.trim() && profile.barangay.trim() && profile.municipality.trim()
+    ? `${profile.street.trim()}, Barangay ${profile.barangay.trim()}, ${profile.municipality.trim()}, Misamis Occidental, Philippines`
+    : profile.address.trim();
+  const changes: Record<string, string | object> = {
+    fullName: name,
+    phone: profile.phone.trim(),
+    address,
+    updatedAt: serverTimestamp(),
+    supportNeeds: profile.supportNeeds ?? [],
+  };
+  for (const field of ['firstName', 'lastName', 'middleName', 'nameExtension', 'municipality', 'barangay', 'street'] as const) {
+    if (typeof profile[field] === 'string') changes[field] = (profile[field] ?? '').trim();
+  }
+  await updateDoc(doc(firestore, 'users', user.uid), changes);
+  await updateProfile(user, { displayName: name });
+}
+
+export async function logout() {
+  const firebaseAuth = auth;
+  if (!isFirebaseConfigured || !firebaseAuth) {
+    throw new Error('Firebase is not configured. Add your Firebase web app values to the project .env file.');
+  }
+
+  const uid = firebaseAuth.currentUser?.uid;
+  if (uid) {
+    await Promise.race([
+      endLiveLocation(uid).catch(() => undefined),
+      new Promise<void>(resolve => setTimeout(resolve, 1000)),
+    ]);
+  }
+
+  await signOut(firebaseAuth);
+}
+
+export function getAuthErrorMessage(error: unknown) {
+  const code = (error as { code?: string })?.code;
+  switch (code) {
+    case 'auth/configuration-not-found':
+    case 'auth/operation-not-allowed':
+      return 'Email/password sign-in is not enabled for the Firebase project. In Firebase Console, open Authentication → Sign-in method, enable Email/Password, and save.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found': return 'Email or password is incorrect.';
+    case 'auth/email-already-in-use': return 'An account already exists with this email.';
+    case 'auth/invalid-email': return 'Enter a valid email address.';
+    case 'auth/weak-password': return 'Choose a stronger password (at least 6 characters).';
+    case 'auth/network-request-failed': return 'Network error. Check your connection and try again.';
+    case 'unavailable':
+    case 'deadline-exceeded': return 'Could not reach Firebase. Check your internet connection and try again.';
+    case 'permission-denied': return 'Firestore denied this request. Check the Firebase security rules.';
+    case 'auth/too-many-requests': return 'Too many attempts. Wait a little while and try again.';
+    default: return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+  }
+}

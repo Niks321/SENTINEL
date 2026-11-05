@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isMDRRMO() {
+      return request.auth != null
+        && request.auth.token.email == 'admin@example.com';
+    }
+
+    match /users/{userId} {
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll([
+          'fullName', 'firstName', 'lastName', 'middleName', 'nameExtension',
+          'email', 'phone', 'address', 'municipality', 'barangay', 'street',
+          'supportNeeds', 'role', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'fullName', 'firstName', 'lastName', 'middleName', 'nameExtension',
+          'email', 'phone', 'address', 'municipality', 'barangay', 'street',
+          'supportNeeds', 'role', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'citizen';
+      allow read: if request.auth != null
+        && (request.auth.uid == userId || isMDRRMO());
+      allow delete: if request.auth != null && request.auth.uid == userId;
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'firstName', 'lastName', 'middleName', 'nameExtension',
+          'phone', 'address', 'municipality', 'barangay', 'street', 'supportNeeds', 'updatedAt'
+        ]);
+    }
+
+    match /registrationIdentityClaims/{identityKey} {
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && !exists(/databases/$(database)/documents/registrationIdentityClaims/$(identityKey));
+      allow delete: if request.auth != null
+        && resource.data.uid == request.auth.uid;
+      allow get, list, update: if false;
+    }
+
+    // Assessment audit entries are written only by the authenticated backend Admin SDK.
+    match /responderAssessmentAudit/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /communications/{citizenUid}/messages/{messageId} {
+      allow read: if request.auth != null
+        && (request.auth.uid == citizenUid || isMDRRMO());
+      allow create: if request.auth != null
+        && ((request.auth.uid == citizenUid && request.resource.data.senderRole == 'citizen')
+          || (isMDRRMO() && request.resource.data.senderRole == 'responder'))
+        && request.resource.data.keys().hasOnly(['senderUid', 'senderRole', 'senderName', 'senderAgency', 'text', 'createdAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.createdAt is timestamp
+        && (!('senderName' in request.resource.data) || request.resource.data.senderName is string && request.resource.data.senderName.size() <= 100)
+        && (!('senderAgency' in request.resource.data) || request.resource.data.senderAgency is string && request.resource.data.senderAgency.size() <= 60)
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000;
+      allow update, delete: if false;
+    }
+  }
+}

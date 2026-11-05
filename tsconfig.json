@@ -1,6 +1,15 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
-    "strict": true
-  }
+    "strict": true,
+    "paths": {
+      "firebase/app": ["./node_modules/@firebase/app/dist/app-public.d.ts"],
+      "firebase/auth": ["./node_modules/@firebase/auth/dist/index.rn.d.ts"],
+      "firebase/firestore": ["./node_modules/@firebase/firestore/dist/index.d.ts"],
+      "firebase/database": ["./node_modules/@firebase/database/dist/public.d.ts"],
+      "firebase/analytics": ["./node_modules/@firebase/analytics/dist/analytics-public.d.ts"],
+      "firebase/functions": ["./node_modules/@firebase/functions/dist/functions-public.d.ts"]
+    }
+  },
+  "exclude": ["functions"]
 }

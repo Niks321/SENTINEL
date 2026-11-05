@@ -1,0 +1,4 @@
+import { StyleSheet, Text, View } from 'react-native';
+import { useTheme } from '../theme';
+export function SectionTitle({ title, subtitle, action }: { title: string; subtitle?: string; action?: React.ReactNode }) { const { colors, typography } = useTheme(); return <View style={[styles.row, { borderLeftColor: colors.secondary }]}><View style={styles.copy}><Text style={[styles.title, { color: colors.text, fontSize: typography.section }]}>{title}</Text>{subtitle ? <Text style={[styles.subtitle, { color: colors.muted, fontSize: typography.caption }]}>{subtitle}</Text> : null}</View>{action}</View>; }
+const styles = StyleSheet.create({ row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 11, marginTop: 24, paddingLeft: 10, borderLeftWidth: 3 }, copy: { flex: 1, gap: 4 }, title: { fontWeight: '600' }, subtitle: { lineHeight: 17 } });

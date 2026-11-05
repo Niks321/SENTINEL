@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Link, router } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Button } from '../../components/Button';
+import { Card } from '../../components/Card';
+import { ScreenHeader } from '../../components/ScreenHeader';
+import { SelectField, type SelectOption } from '../../components/SelectField';
+import { TextField } from '../../components/TextField';
+import { getAuthErrorMessage, register, type CitizenProfile } from '../../lib/authService';
+import { getBarangays, getMisamisOccidentalCitiesMunicipalities, type GeographicOption } from '../../lib/geographyService';
+import { SupportNeedsOptions } from '../../components/SupportNeedsOptions';
+import { useAuth } from '../../providers/AuthProvider';
+import { useTheme } from '../../theme';
+
+const extensionOptions: SelectOption[] = ['', 'Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].map(value => ({ label: value || 'None', value }));
+
+export default function RegisterScreen() {
+  const { colors, spacing } = useTheme();
+  const { configured, setRegistrationInProgress } = useAuth();
+  const [lastName, setLastName] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [middleName, setMiddleName] = useState('');
+  const [nameExtension, setNameExtension] = useState('');
+  const [municipalities, setMunicipalities] = useState<GeographicOption[]>([]);
+  const [municipalityCode, setMunicipalityCode] = useState('');
+  const [barangays, setBarangays] = useState<GeographicOption[]>([]);
+  const [barangayCode, setBarangayCode] = useState('');
+  const [loadingMunicipalities, setLoadingMunicipalities] = useState(true);
+  const [loadingBarangays, setLoadingBarangays] = useState(false);
+  const [locationError, setLocationError] = useState('');
+  const [street, setStreet] = useState('');
+  const [supportNeeds, setSupportNeeds] = useState<string[]>([]);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const municipality = municipalities.find(item => item.code === municipalityCode)?.name ?? '';
+  const barangay = barangays.find(item => item.code === barangayCode)?.name ?? '';
+  const municipalityOptions = municipalities.map(item => ({ label: item.name, value: item.code }));
+  const barangayOptions = barangays.map(item => ({ label: item.name, value: item.code }));
+
+  const loadMunicipalities = async () => {
+    setLoadingMunicipalities(true);
+    setLocationError('');
+    try {
+      const values = await getMisamisOccidentalCitiesMunicipalities();
+      setMunicipalities(values);
+      if (values.length === 0) setLocationError('No locations were returned. Try again.');
+    } catch (error) {
+      setLocationError(error instanceof Error ? error.message : 'Could not load the location list.');
+    } finally {
+      setLoadingMunicipalities(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    getMisamisOccidentalCitiesMunicipalities()
+      .then(values => {
+        if (!active) return;
+        setMunicipalities(values);
+        if (values.length === 0) setLocationError('No locations were returned. Try again.');
+      })
+      .catch(error => {
+        if (active) setLocationError(error instanceof Error ? error.message : 'Could not load the location list.');
+      })
+      .finally(() => { if (active) setLoadingMunicipalities(false); });
+    return () => { active = false; };
+  }, []);
+
+  const chooseMunicipality = async (code: string) => {
+    setMunicipalityCode(code);
+    setBarangays([]);
+    setBarangayCode('');
+    setLoadingBarangays(true);
+    setLocationError('');
+    try {
+      const values = await getBarangays(code);
+      setBarangays(values);
+      if (values.length === 0) setLocationError('No barangays were returned for this city or municipality.');
+    } catch (error) {
+      setLocationError(error instanceof Error ? error.message : 'Could not load barangays.');
+    } finally {
+      setLoadingBarangays(false);
+    }
+  };
+
+  const updateEmail = (value: string) => {
+    setEmail(value);
+  };
+
+  const submit = async () => {
+    const emailValue = email.trim().toLowerCase();
+    if (!lastName.trim() || !firstName.trim() || !municipality || !barangay || !street.trim() || !emailValue) {
+      Alert.alert('Missing details', 'Complete your name, address, and email before registering.');
+      return;
+    }
+
+    if (password.length < 8) {
+      Alert.alert('Password too short', 'Use at least 8 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      Alert.alert('Passwords do not match', 'Check the password and confirmation fields.');
+      return;
+    }
+
+    const fullName = [firstName, middleName, lastName, nameExtension].map(value => value.trim()).filter(Boolean).join(' ');
+    const profile: CitizenProfile = {
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      middleName: middleName.trim(),
+      nameExtension: nameExtension.trim(),
+      fullName,
+      email: emailValue,
+      phone: '',
+      street: street.trim(),
+      barangay,
+      municipality,
+      address: `${street.trim()}, Barangay ${barangay}, ${municipality}, Misamis Occidental, Philippines`,
+      supportNeeds,
+    };
+
+    setSubmitting(true);
+    setRegistrationInProgress(true);
+    try {
+      await register(profile, password);
+      setRegistrationInProgress(false);
+      router.replace('/(auth)/login');
+      Alert.alert('Account created', 'You can now sign in with your email and password.');
+    } catch (error) {
+      setRegistrationInProgress(false);
+      Alert.alert('Unable to create account', getAuthErrorMessage(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.base, paddingBottom: 24 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} style={styles.back}>
+            <MaterialCommunityIcons name="arrow-left" size={22} color={colors.text} />
+          </Pressable>
+          <ScreenHeader title="Create account" subtitle="Register in Misamis Occidental" />
+          <Card style={styles.formCard}>
+            <Text style={[styles.section, { color: colors.text }]}>Personal details</Text>
+            <TextField label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="family-name" value={lastName} onChangeText={setLastName} />
+            <TextField label="First name" placeholder="First name" autoCapitalize="words" autoComplete="given-name" value={firstName} onChangeText={setFirstName} />
+            <View style={styles.nameRow}>
+              <View style={styles.middleName}><TextField label="MI / Middle name" placeholder="Optional" autoCapitalize="words" value={middleName} onChangeText={setMiddleName} /></View>
+              <View style={styles.extension}><SelectField label="Ext." placeholder="None" value={nameExtension} options={extensionOptions} onSelect={setNameExtension} /></View>
+            </View>
+
+            <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Address</Text>
+            <SelectField
+              label="City / Municipality"
+              placeholder="Select a city or municipality"
+              value={municipalityCode}
+              options={municipalityOptions}
+              onSelect={code => void chooseMunicipality(code)}
+              loading={loadingMunicipalities}
+              searchable
+              hint={loadingMunicipalities ? 'Loading Misamis Occidental locations…' : undefined}
+            />
+            <SelectField
+              label="Barangay"
+              placeholder={municipalityCode ? 'Select a barangay' : 'Choose city / municipality first'}
+              value={barangayCode}
+              options={barangayOptions}
+              onSelect={setBarangayCode}
+              disabled={!municipalityCode || loadingBarangays || barangayOptions.length === 0}
+              loading={loadingBarangays}
+              searchable
+            />
+            {locationError ? <Pressable accessibilityRole="button" onPress={() => municipalityCode ? void chooseMunicipality(municipalityCode) : void loadMunicipalities()} style={styles.locationRetry}>
+              <Text style={{ color: colors.danger, fontSize: 12, flex: 1 }}>{locationError} Tap to retry.</Text>
+              <MaterialCommunityIcons name="refresh" size={18} color={colors.primary} />
+            </Pressable> : null}
+            <TextField label="Street" placeholder="House number, street, or sitio" autoCapitalize="words" value={street} onChangeText={setStreet} />
+
+            <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Emergency assistance needs</Text>
+            <Text style={[styles.supportHint, { color: colors.muted }]}>Optional. Choose “No” or select any that apply to you or someone in your household.</Text>
+            <View style={{ marginBottom: 12 }}><SupportNeedsOptions value={supportNeeds} onChange={setSupportNeeds} /></View>
+            <View style={[styles.privacyNote, { backgroundColor: colors.surfaceAlt }]}><MaterialCommunityIcons name="lock-outline" size={15} color={colors.muted} /><Text style={[styles.privacyText, { color: colors.muted }]}>This is private profile information for emergency planning. You can leave it blank or change it later in Edit Profile.</Text></View>
+
+            <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Account</Text>
+            <TextField label="Email address" placeholder="name@example.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" value={email} onChangeText={updateEmail} />
+            <TextField label="Password" placeholder="At least 8 characters" autoComplete="new-password" secureToggle value={password} onChangeText={setPassword} />
+            <TextField label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" secureToggle value={confirmPassword} onChangeText={setConfirmPassword} />
+            {!configured && <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>Firebase is not configured. Add project settings to .env before registering.</Text>}
+            <Button
+              title={submitting ? 'Registering...' : 'Register'}
+              onPress={() => void submit()}
+              loading={submitting}
+              disabled={!configured || submitting}
+              style={{ marginTop: 2 }}
+            />
+          </Card>
+          <Link href="/(auth)/login" asChild><Text style={StyleSheet.flatten([styles.link, { color: colors.primary }])}>Already have an account? Sign in</Text></Link>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  back: { minHeight: 48, width: 48, justifyContent: 'center', marginBottom: 8 },
+  formCard: { padding: 18 },
+  section: { fontSize: 14, fontWeight: '700', marginBottom: 14 },
+  sectionSpaced: { marginTop: 4 },
+  nameRow: { flexDirection: 'row', gap: 12 },
+  middleName: { flex: 1 },
+  extension: { width: 108 },
+  supportHint: { fontSize: 12, lineHeight: 17, marginTop: -7, marginBottom: 11 },
+  privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, borderRadius: 9, padding: 9, marginBottom: 12 },
+  privacyText: { flex: 1, fontSize: 10, lineHeight: 15 },
+  locationRetry: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: -8, marginBottom: 8 },
+  link: { fontSize: 14, textAlign: 'center', fontWeight: '600', padding: 14 },
+});
