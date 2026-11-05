@@ -42,7 +42,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="map" options={{ title: 'Map' }} />
       <Tabs.Screen name="weather" options={{ title: 'Weather' }} />
       <Tabs.Screen name="communication" options={{ title: 'Help' }} />
-      <Tabs.Screen name="messages" options={{ title: 'Messages' }} />
+      <Tabs.Screen name="messages" options={{ href: null }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
     </Tabs>
   );

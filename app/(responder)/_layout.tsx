@@ -21,14 +21,11 @@ const navGroups: NavGroup[] = [
   ] },
   { id: 'response', title: 'Response network', icon: 'radio-tower', children: [
     { title: 'Citizens', icon: 'account-group-outline', page: 'users' },
-    { title: 'Inbox', icon: 'message-text-outline', page: 'communication', section: 'direct' },
     { title: 'Broadcasts', icon: 'bullhorn-outline', page: 'communication', section: 'broadcast' },
-    { title: 'Evacuation routes', icon: 'map-marker-path', page: 'communication', section: 'routes' },
   ] },
   { id: 'evacuation', title: 'Evacuation planning', icon: 'account-arrow-right-outline', children: [
     { title: 'Overview', icon: 'view-dashboard-outline', page: 'evacuation', section: 'overview' },
     { title: 'People & routes', icon: 'account-group-outline', page: 'evacuation', section: 'people' },
-    { title: 'Warnings & actions', icon: 'bullhorn-outline', page: 'evacuation', section: 'warnings' },
   ] },
 ];
 
@@ -37,8 +34,8 @@ function openPage(name: PageName, section?: string) {
   else if (name === 'map') router.push('/(responder)/map');
   else if (name === 'weather') router.push('/(responder)/weather');
   else if (name === 'users') router.push('/(responder)/users');
-  else if (name === 'communication') router.push(section === 'broadcast' ? '/(responder)/communication/broadcasts' : section === 'routes' ? '/(responder)/communication/routes' : '/(responder)/communication');
-  else if (name === 'evacuation') router.push(section === 'people' ? '/(responder)/evacuation/people' : section === 'warnings' ? '/(responder)/evacuation/warnings' : '/(responder)/evacuation');
+  else if (name === 'communication') router.push('/(responder)/communication/broadcasts');
+  else if (name === 'evacuation') router.push(section === 'people' ? '/(responder)/evacuation/people' : '/(responder)/evacuation');
   else if (name === 'assessment') router.push('/(responder)/assessment');
   else if (name === 'reports') router.push('/(responder)/reports');
 }
@@ -71,8 +68,8 @@ export default function ResponderLayout() {
     <Tabs.Screen name="map" options={{ title: 'Map' }} />
     <Tabs.Screen name="weather" options={{ title: 'Weather' }} />
     <Tabs.Screen name="users" options={{ title: 'Citizens' }} />
-    <Tabs.Screen name="communication" options={{ title: 'Messages' }} />
-    <Tabs.Screen name="evacuation" options={{ title: 'Evacuation' }} />
+    <Tabs.Screen name="communication" options={{ title: 'Broadcasts' }} />
+    <Tabs.Screen name="evacuation" options={{ title: 'Planning' }} />
     <Tabs.Screen name="reports" options={{ title: 'Reports' }} />
     <Tabs.Screen name="assessment" options={{ href: null }} />
   </Tabs>;
@@ -98,7 +95,7 @@ export default function ResponderLayout() {
               const active = child.page === 'evacuation'
                 ? (inEvacuation && (child.section === 'overview' ? current === 'index' : current === child.section))
                 : child.page === 'communication'
-                  ? (inCommunication && (child.section === 'direct' ? current === 'index' : child.section === 'broadcast' ? current === 'broadcasts' : current === 'routes'))
+                  ? (inCommunication && current === 'broadcasts')
                 : child.page === current && (!child.section || child.section === currentSection || (!currentSection && child.section === 'direct'));
               return <Pressable key={`${child.page}-${child.section ?? child.title}`} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => openPage(child.page, child.section)} style={[styles.subNavItem, active && { backgroundColor: '#FFFFFF1B' }]}>
                 <View style={[styles.subNavRail, active && styles.subNavRailActive]} />

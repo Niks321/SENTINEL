@@ -32,10 +32,10 @@ export function messageAgency(message: Pick<ChatMessage, 'senderRole' | 'senderA
   void message;
   return 'MDRRMO';
 }
-export type SafetyBroadcast = { id: string; title: string; message: string; category: string; disasterType?: string; warningLevel?: WarningLevel; createdAt: number; createdBy: string };
+export type SafetyBroadcast = { id: string; title: string; message: string; category: string; disasterType?: string; warningLevel?: WarningLevel; routeTrigger?: boolean; createdAt: number; createdBy: string };
 
-export function isEvacuationRouteTrigger(item: Pick<SafetyBroadcast, 'category'>) {
-  return item.category.trim().toLowerCase() === 'evacuation route';
+export function isEvacuationRouteTrigger(item: Pick<SafetyBroadcast, 'category' | 'routeTrigger'>) {
+  return item.routeTrigger === true || item.category.trim().toLowerCase() === 'evacuation route';
 }
 export type ActiveWarning = { warningLevel: WarningLevel | 'none'; disasterType: string; title: string; message: string; updatedAt: number; updatedBy: string; broadcastId?: string };
 
@@ -144,22 +144,6 @@ export async function sendSafetyBroadcast(user: User, item: Omit<SafetyBroadcast
   await update(ref(database), {
     [`broadcasts/${target.key}`]: { ...item, createdBy: user.uid, createdAt: realtimeServerTimestamp() },
     activeWarning: { warningLevel: item.warningLevel, disasterType: item.disasterType, title: item.title, message: item.message, broadcastId: target.key, updatedBy: user.uid, updatedAt: realtimeServerTimestamp() },
-  });
-}
-
-/** Requests citizen devices to calculate a local route without changing the active warning level. */
-export async function sendEvacuationRouteTrigger(user: User) {
-  const { database } = requireDb();
-  const target = push(ref(database, 'broadcasts'));
-  if (!target.key) throw new Error('Could not create the evacuation route request.');
-  await set(target, {
-    title: 'Evacuation route requested',
-    message: 'The response team requests that you open the SENTINEL map to calculate a road route from your current location to the nearest marked evacuation center. Check the route with responders and follow official instructions.',
-    category: 'Evacuation route',
-    disasterType: 'Evacuation route',
-    warningLevel: 'yellow',
-    createdBy: user.uid,
-    createdAt: realtimeServerTimestamp(),
   });
 }
 

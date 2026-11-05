@@ -1,5 +1,5 @@
-import ChatScreen from '../../components/CitizenMessagesScreen';
+import { Redirect } from 'expo-router';
 
 export default function CitizenMessagesTab() {
-  return <ChatScreen showBack={false} />;
+  return <Redirect href="/(tabs)" />;
 }

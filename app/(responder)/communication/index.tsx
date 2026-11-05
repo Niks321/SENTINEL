@@ -1,2 +1,5 @@
-import ResponderCommunicationScreen from '../../../components/ResponderCommunicationScreen';
-export default function CommunicationRoute() { return <ResponderCommunicationScreen mode="direct" />; }
+import { Redirect } from 'expo-router';
+
+export default function CommunicationRoute() {
+  return <Redirect href="/(responder)/communication/broadcasts" />;
+}

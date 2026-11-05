@@ -125,7 +125,7 @@
       }
     },
     "broadcasts": {
-      ".read": "auth != null",
+      ".read": true,
       "$broadcastId": {
         ".write": "auth != null && auth.token.email === 'admin@example.com'",
         ".validate": "newData.hasChildren(['title', 'message', 'category', 'warningLevel', 'createdAt', 'createdBy'])",
@@ -136,6 +136,7 @@
         "warningLevel": { ".validate": "newData.val() === 'yellow' || newData.val() === 'orange' || newData.val() === 'red'" },
         "createdAt": { ".validate": "newData.isNumber()" },
         "createdBy": { ".validate": "newData.isString()" },
+        "routeTrigger": { ".validate": "!newData.exists() || newData.isBoolean()" },
         "$other": { ".validate": false }
       }
     },

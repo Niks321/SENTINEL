@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ResponderHeader } from './ResponderHeader';
 import { useResponderData } from '../hooks/useResponderData';
 import { updateCitizenSafetyByResponder, type SafetyStatus } from '../lib/citizenSafetyService';
-import { clearActiveWarning, messageAgency, sendCommunicationMessage, sendEvacuationRouteTrigger, sendSafetyBroadcast, subscribeActiveWarning, subscribeConversation, subscribeSafetyBroadcasts, type ActiveWarning, type ChatMessage, type CommunicationAgency, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
+import { messageAgency, sendCommunicationMessage, sendSafetyBroadcast, subscribeActiveWarning, subscribeConversation, subscribeSafetyBroadcasts, type ActiveWarning, type ChatMessage, type CommunicationAgency, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
 import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../theme';
 
@@ -23,6 +23,14 @@ const templates = [
 ];
 
 const warningColor = (level?: WarningLevel) => warningLevels.find(item => item.level === level)?.color ?? '#718096';
+function broadcastErrorMessage(error: unknown, responderEmail?: string | null) {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code).toLowerCase() : '';
+  const message = error instanceof Error ? error.message : '';
+  if (code.includes('permission') || message.toLowerCase().includes('permission_denied') || message.toLowerCase().includes('permission denied')) {
+    return `Firebase rejected the broadcast for ${responderEmail || 'the current account'}. Deploy the latest Realtime Database rules with \`npx firebase-tools deploy --only database --project sentinel-a33d7\`, then confirm this email is allowed in those rules.`;
+  }
+  return message || 'Check the database connection and responder access.';
+}
 const safetyStatusOptions: { value: SafetyStatus; label: string }[] = [
   { value: 'safe', label: 'Safe' }, { value: 'needs_help', label: 'Need help' }, { value: 'evacuated', label: 'Evacuated' }, { value: 'staying_home', label: 'At home' },
 ];
@@ -44,12 +52,12 @@ function formatTime(value?: number) {
   return new Intl.DateTimeFormat('en-PH', { hour: 'numeric', minute: '2-digit' }).format(value);
 }
 
-export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' | 'broadcast' | 'routes' }) {
+export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' | 'broadcast' }) {
   const { colors, spacing } = useTheme();
   const { width } = useWindowDimensions();
   const wide = width >= 1240;
   const { user } = useAuth();
-  const { citizens, statuses, signals, locations, features, error: responseDataError } = useResponderData();
+  const { citizens, statuses, signals, error: responseDataError } = useResponderData();
   const responderAgency: CommunicationAgency = 'MDRRMO';
   const [inboxScope, setInboxScope] = useState<'inbox' | 'people'>('inbox');
   const [selected, setSelected] = useState('');
@@ -66,11 +74,10 @@ export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
   const [warningLevel, setWarningLevel] = useState<WarningLevel>('yellow');
+  const [includeEvacuationRoute, setIncludeEvacuationRoute] = useState(false);
   const [disasterType, setDisasterType] = useState(disasterTypes[0]);
   const [activeWarning, setActiveWarning] = useState<ActiveWarning | null>(null);
   const [broadcastMessage, setBroadcastMessage] = useState('');
-  const [confirmRouteTrigger, setConfirmRouteTrigger] = useState(false);
-  const [routeTriggerMessage, setRouteTriggerMessage] = useState('');
 
   const searchedCitizens = useMemo(() => citizens.filter(citizen => `${citizen.fullName} ${citizen.email} ${citizen.barangay}`.toLowerCase().includes(query.trim().toLowerCase())), [citizens, query]);
   const visibleCitizens = useMemo(() => inboxScope === 'people' ? searchedCitizens : searchedCitizens.filter(item => item.uid === selected || Boolean(previews[item.uid]) || signals.some(signal => signal.userId === item.uid && signal.status !== 'resolved')), [inboxScope, searchedCitizens, previews, signals, selected]);
@@ -140,31 +147,11 @@ export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' 
     if (!user || !title.trim() || !broadcastMessage.trim() || sending) return;
     setSending(true);
     try {
-      await sendSafetyBroadcast(user, { title: title.trim(), message: broadcastMessage.trim(), category: disasterType, disasterType, warningLevel });
-      Alert.alert('Alert published', `Your notice was sent to ${citizens.length} registered citizens.`);
-      setTitle(''); setBroadcastMessage(''); setCategory(''); setWarningLevel('yellow');
-    } catch (error) { Alert.alert('Alert not sent', error instanceof Error ? error.message : 'Check database access and internet.'); }
+      await sendSafetyBroadcast(user, { title: title.trim(), message: broadcastMessage.trim(), category: disasterType, disasterType, warningLevel, routeTrigger: includeEvacuationRoute });
+      Alert.alert('Alert published', includeEvacuationRoute ? 'The alert was published with a request to open the evacuation map.' : 'The alert was published for citizen devices.');
+      setTitle(''); setBroadcastMessage(''); setCategory(''); setIncludeEvacuationRoute(false);
+    } catch (error) { Alert.alert('Alert not sent', broadcastErrorMessage(error, user.email)); }
     finally { setSending(false); }
-  };
-
-  const clearWarning = async () => {
-    if (!user || sending) return;
-    setSending(true);
-    try { await clearActiveWarning(user); }
-    catch (error) { Alert.alert('Warning not cleared', error instanceof Error ? error.message : 'Check database access and internet.'); }
-    finally { setSending(false); }
-  };
-
-  const triggerRoutesForAll = async () => {
-    if (!user || sending) return;
-    setSending(true); setRouteTriggerMessage('');
-    try {
-      await sendEvacuationRouteTrigger(user);
-      setRouteTriggerMessage(`Route request sent to all ${citizens.length} registered citizens. Their app will calculate a road route from their own location to the nearest marked evacuation center.`);
-      setConfirmRouteTrigger(false);
-    } catch (error) {
-      setRouteTriggerMessage(error instanceof Error ? error.message : 'Could not trigger evacuation routes.');
-    } finally { setSending(false); }
   };
 
   const thread = <View style={[styles.chatPane, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -197,7 +184,7 @@ export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' 
   </View>;
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}><View style={{ flex: 1, padding: spacing.base, minHeight: 0 }}>
-    <ResponderHeader title={mode === 'direct' ? 'Inbox' : mode === 'broadcast' ? 'Broadcasts' : 'Evacuation route trigger'} subtitle={mode === 'direct' ? 'Private conversations with registered citizens' : mode === 'broadcast' ? 'Compose and review public safety notices' : 'Send a route request to citizens as a separate action'} />
+    <ResponderHeader title={mode === 'direct' ? 'Inbox' : 'Broadcasts'} subtitle={mode === 'direct' ? 'Private conversations with registered citizens' : 'Send one alert to citizen devices'} />
 
 
     {mode === 'direct' ? <>
@@ -221,38 +208,32 @@ export default function ResponderCommunicationScreen({ mode }: { mode: 'direct' 
       </View>}
       {(wide || selected) && thread}
       </View>
-    </> : mode === 'broadcast' ? <View style={[styles.broadcastLayout, wide && styles.wideLayout]}>
+    </> : <View style={[styles.broadcastLayout, wide && styles.wideLayout]}>
       <View style={[styles.broadcastHistory, wide && styles.wideHistory, !wide && styles.mobileHistory, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <View style={styles.inboxTitle}><View style={{ flex: 1 }}><Text style={[styles.sectionTitle, { color: colors.text }]}>Community notices</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>{visibleBroadcasts.length} recent notices{visibleBroadcasts.length !== broadcasts.length ? ` - ${broadcasts.length - visibleBroadcasts.length} near-duplicates hidden` : ''}</Text></View><Text style={{ color: colors.muted, fontSize: 11 }}>{broadcasts.length} sent</Text></View>
         <ScrollView contentContainerStyle={{ gap: 9, paddingBottom: 12 }}>
-          {visibleBroadcasts.map(item => <View key={item.id} style={[styles.noticeCard, { borderColor: `${warningColor(item.warningLevel)}88`, backgroundColor: colors.background }]}><View style={styles.noticeMeta}><View style={[styles.levelBadge, { backgroundColor: `${warningColor(item.warningLevel)}22` }]}><View style={[styles.levelDot, { backgroundColor: warningColor(item.warningLevel) }]} /><Text style={[styles.noticeCategory, { color: warningColor(item.warningLevel) }]}>{(item.warningLevel || 'yellow').toUpperCase()} WARNING</Text></View><Text style={{ color: colors.muted, fontSize: 10 }}>{formatTime(item.createdAt)}</Text></View><Text style={[styles.noticeTitle, { color: colors.text }]}>{item.title}</Text><Text style={[styles.noticeMetaText, { color: colors.muted }]}>{item.category || 'Safety'}</Text><Text style={{ color: colors.text, fontSize: 12, lineHeight: 17, marginTop: 5 }}>{item.message}</Text><Text style={{ color: colors.muted, fontSize: 10, marginTop: 7 }}>Sent to all citizens</Text></View>)}
+          {visibleBroadcasts.map(item => <View key={item.id} style={[styles.noticeCard, { borderColor: `${warningColor(item.warningLevel)}88`, backgroundColor: colors.background }]}><View style={styles.noticeMeta}><View style={[styles.levelBadge, { backgroundColor: `${warningColor(item.warningLevel)}22` }]}><View style={[styles.levelDot, { backgroundColor: warningColor(item.warningLevel)}]} /><Text style={[styles.noticeCategory, { color: warningColor(item.warningLevel) }]}>{(item.warningLevel || 'yellow').toUpperCase()} WARNING</Text></View><Text style={{ color: colors.muted, fontSize: 10 }}>{formatTime(item.createdAt)}</Text></View><Text style={[styles.noticeTitle, { color: colors.text }]}>{item.title}</Text><Text style={[styles.noticeMetaText, { color: colors.muted }]}>{item.category || 'Safety'}{item.routeTrigger ? ' · Evacuation map included' : ''}</Text><Text style={{ color: colors.text, fontSize: 12, lineHeight: 17, marginTop: 5 }}>{item.message}</Text><Text style={{ color: colors.muted, fontSize: 10, marginTop: 7 }}>For connected app users and registered devices</Text></View>)}
           {!broadcasts.length && <View style={styles.emptyChat}><MaterialCommunityIcons name="bullhorn-outline" size={28} color={colors.muted} /><Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', marginTop: 8 }}>No community notices have been sent yet.</Text></View>}
         </ScrollView>
       </View>
       <ScrollView keyboardShouldPersistTaps="handled" style={[styles.composePane, { backgroundColor: colors.surface, borderColor: colors.border }]} contentContainerStyle={styles.composeContent}>
-        <View style={styles.inboxTitle}><View><Text style={[styles.sectionTitle, { color: colors.text }]}>New broadcast</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>One message delivered to every citizen</Text></View></View>
+        <View style={styles.inboxTitle}><View><Text style={[styles.sectionTitle, { color: colors.text }]}>New broadcast</Text><Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Publish one notice for all connected citizens</Text></View></View>
         <Text style={[styles.label, { color: colors.text }]}>1. Select warning level</Text>
         <Text style={{ color: colors.muted, fontSize: 10, lineHeight: 15, marginBottom: 7 }}>Select one level, review the message, then send it. This is manual simulation for future sensor integration.</Text>
         <View style={styles.levelOptions}>{warningLevels.map(item => <Pressable key={item.level} accessibilityRole="button" accessibilityState={{ selected: warningLevel === item.level }} onPress={() => { setWarningLevel(item.level); setCategory(item.category); setTitle(item.title); setBroadcastMessage(item.message); }} style={[styles.levelOption, { backgroundColor: warningLevel === item.level ? `${item.color}20` : colors.background, borderColor: warningLevel === item.level ? item.color : colors.border }]}><View style={[styles.levelDot, { backgroundColor: item.color }]} /><Text style={{ color: warningLevel === item.level ? item.color : colors.text, flex: 1, fontSize: 10, fontWeight: '800' }}>{item.label}</Text></Pressable>)}</View>
         <Text style={[styles.label, { color: colors.text }]}>2. What kind of disaster?</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.templates, { marginBottom: 10 }]}>{disasterTypes.map(item => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: disasterType === item }} onPress={() => { setDisasterType(item); setCategory(item); setTitle(`${item} - ${warningLevel.toUpperCase()} warning`); }} style={[styles.template, { borderColor: disasterType === item ? colors.primary : colors.border, backgroundColor: disasterType === item ? colors.blueSurface : colors.surface }]}><Text style={{ color: disasterType === item ? colors.primary : colors.text, fontSize: 10, fontWeight: '700' }}>{item}</Text></Pressable>)}</ScrollView>
-        <View style={[styles.activeWarningBanner, { backgroundColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? `${warningColor(activeWarning.warningLevel)}18` : colors.surfaceAlt, borderColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? warningColor(activeWarning.warningLevel) : colors.border }]}><View style={[styles.levelDot, { backgroundColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? warningColor(activeWarning.warningLevel) : '#2E9B63' }]} /><Text style={{ flex: 1, color: colors.text, fontSize: 10, fontWeight: '700' }}>{activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? `Active on all danger zones: ${activeWarning.warningLevel.toUpperCase()} · ${activeWarning.disasterType}` : 'No active alert · danger zones are green'}</Text>{activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' && <Pressable accessibilityRole="button" disabled={sending} onPress={() => void clearWarning()}><Text style={{ color: colors.danger, fontSize: 10, fontWeight: '800' }}>Clear</Text></Pressable>}</View>
+        <View style={[styles.activeWarningBanner, { backgroundColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? `${warningColor(activeWarning.warningLevel)}18` : colors.surfaceAlt, borderColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? warningColor(activeWarning.warningLevel) : colors.border }]}><View style={[styles.levelDot, { backgroundColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? warningColor(activeWarning.warningLevel) : '#2E9B63' }]} /><Text style={{ flex: 1, color: colors.text, fontSize: 10, fontWeight: '700' }}>{activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? `Active on all danger zones: ${activeWarning.warningLevel.toUpperCase()} · ${activeWarning.disasterType}` : 'No active alert · danger zones are green'}</Text></View>
         <Text style={[styles.label, { color: colors.text }]}>Quick templates</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.templates}>{templates.map(item => <Pressable key={item.category} onPress={() => { setCategory(item.category); setWarningLevel(item.warningLevel); setTitle(item.title); setBroadcastMessage(item.message); }} style={[styles.template, { borderColor: category === item.category ? colors.primary : colors.border, backgroundColor: category === item.category ? colors.blueSurface : colors.surface }]}><Text style={{ color: category === item.category ? colors.primary : colors.text, fontSize: 11, fontWeight: '700' }}>{item.category}</Text></Pressable>)}</ScrollView>
         <Text style={[styles.label, { color: colors.text, marginTop: 10 }]}>Title</Text><TextInput value={title} onChangeText={setTitle} maxLength={120} placeholder="Short, clear alert title" placeholderTextColor={colors.muted} style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]} />
         <Text style={[styles.label, { color: colors.text, marginTop: 12 }]}>Message</Text><TextInput value={broadcastMessage} onChangeText={setBroadcastMessage} multiline textAlignVertical="top" maxLength={2000} placeholder="Write the message citizens will receive" placeholderTextColor={colors.muted} style={[styles.broadcastInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]} />
-        <View style={[styles.recipientBar, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="account-group-outline" size={18} color={colors.primary} /><Text style={{ color: colors.text, flex: 1, fontSize: 11, fontWeight: '600' }}>All registered citizens · {citizens.length} recipients</Text></View>
-        <Text style={{ color: colors.muted, fontSize: 10, lineHeight: 15, marginTop: 8 }}>This posts an in-app notice. Push notifications appear when the citizen app is connected; background delivery needs a configured notification sender.</Text>
-        <Pressable disabled={sending || !title.trim() || !broadcastMessage.trim()} onPress={() => void publish()} style={[styles.publish, { backgroundColor: colors.primary, opacity: sending || !title.trim() || !broadcastMessage.trim() ? .55 : 1 }]}><MaterialCommunityIcons name="send" size={17} color="#fff" /><Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>{sending ? 'Sending…' : `Send to all ${citizens.length} citizens`}</Text></Pressable>
+        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: includeEvacuationRoute }} onPress={() => setIncludeEvacuationRoute(value => !value)} style={[styles.routeOption, { borderColor: includeEvacuationRoute ? colors.danger : colors.border, backgroundColor: includeEvacuationRoute ? colors.dangerSurface : colors.background }]}><MaterialCommunityIcons name={includeEvacuationRoute ? 'checkbox-marked' : 'checkbox-blank-outline'} size={20} color={includeEvacuationRoute ? colors.danger : colors.muted} /><View style={{ flex: 1 }}><Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>Also open the evacuation map</Text><Text style={{ color: colors.muted, fontSize: 10, lineHeight: 15, marginTop: 2 }}>Include route guidance with this alert. A route needs location permission and a marked center.</Text></View></Pressable>
+        <View style={[styles.recipientBar, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="account-group-outline" size={18} color={colors.primary} /><Text style={{ color: colors.text, flex: 1, fontSize: 11, fontWeight: '600' }}>Available to connected citizens · {citizens.length} registered</Text></View>
+        <Text style={{ color: colors.muted, fontSize: 10, lineHeight: 15, marginTop: 8 }}>Alerts reach connected apps and mobile devices with notifications enabled.</Text>
+        <Pressable disabled={sending || !title.trim() || !broadcastMessage.trim()} onPress={() => void publish()} style={[styles.publish, { backgroundColor: colors.primary, opacity: sending || !title.trim() || !broadcastMessage.trim() ? .55 : 1 }]}><MaterialCommunityIcons name={includeEvacuationRoute ? 'map-marker-path' : 'send'} size={17} color="#fff" /><Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>{sending ? 'Sending…' : includeEvacuationRoute ? 'Send alert and route' : 'Send alert'}</Text></Pressable>
       </ScrollView>
-    </View> : <ScrollView style={[styles.routeCommandPane, { backgroundColor: colors.surface, borderColor: colors.border }]} contentContainerStyle={styles.routeCommandContent} keyboardShouldPersistTaps="handled">
-      <View style={[styles.routeHero, { backgroundColor: '#7A202A' }]}><View style={styles.routeHeroIcon}><MaterialCommunityIcons name="map-marker-path" size={25} color="#FFFFFF" /></View><View style={{ flex: 1 }}><Text style={styles.routeHeroEyebrow}>SEPARATE SYSTEM ACTION</Text><Text style={styles.routeHeroTitle}>Send evacuation routes</Text><Text style={styles.routeHeroCopy}>Request a route for every citizen, independently of the current warning color or disaster selection.</Text></View></View>
-      <View style={styles.routeFacts}><View style={[styles.routeFact, { backgroundColor: colors.background, borderColor: colors.border }]}><MaterialCommunityIcons name="account-group-outline" size={19} color={colors.primary} /><Text style={[styles.routeFactValue, { color: colors.text }]}>{citizens.length}</Text><Text style={[styles.routeFactLabel, { color: colors.muted }]}>citizens notified</Text></View><View style={[styles.routeFact, { backgroundColor: colors.background, borderColor: colors.border }]}><MaterialCommunityIcons name="map-marker-radius-outline" size={19} color={colors.success} /><Text style={[styles.routeFactValue, { color: colors.text }]}>{Object.keys(locations).length}</Text><Text style={[styles.routeFactLabel, { color: colors.muted }]}>sharing location</Text></View><View style={[styles.routeFact, { backgroundColor: colors.background, borderColor: colors.border }]}><MaterialCommunityIcons name="home-group" size={19} color="#B7791F" /><Text style={[styles.routeFactValue, { color: colors.text }]}>{features.filter(feature => feature.type === 'evacuation').length}</Text><Text style={[styles.routeFactLabel, { color: colors.muted }]}>marked centers</Text></View></View>
-      <View style={[styles.routeExplain, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="information-outline" size={19} color={colors.primary} /><Text style={[styles.routeExplainText, { color: colors.text }]}>Each citizen’s phone calculates its own road route from current GPS to the nearest marked evacuation center. Red danger zones are avoided. This command does not change warning levels or zone colors. People need location permission and a marked center for a route to be found.</Text></View>
-      {confirmRouteTrigger ? <View style={[styles.routeConfirm, { backgroundColor: '#FFF0EF', borderColor: '#E8A4A4' }]}><View style={{ flex: 1 }}><Text style={{ color: '#761F28', fontSize: 13, fontWeight: '900' }}>Confirm route request?</Text><Text style={{ color: '#713B3D', fontSize: 11, lineHeight: 16, marginTop: 3 }}>This sends a notification to all citizens and opens the route calculation when they open the map.</Text></View><Pressable accessibilityRole="button" disabled={sending} onPress={() => void triggerRoutesForAll()} style={[styles.routeConfirmButton, { opacity: sending ? .6 : 1 }]}>{sending ? <MaterialCommunityIcons name="loading" size={18} color="#fff" /> : <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>Confirm send</Text>}</Pressable></View> : <Pressable accessibilityRole="button" disabled={sending || !citizens.length} onPress={() => setConfirmRouteTrigger(true)} style={[styles.routeTriggerButton, { backgroundColor: '#D32F2F', opacity: sending || !citizens.length ? .55 : 1 }]}><MaterialCommunityIcons name="map-marker-path" size={21} color="#fff" /><Text style={styles.routeTriggerLabel}>{sending ? 'Sending route request…' : 'Trigger routes for all citizens'}</Text><MaterialCommunityIcons name="arrow-right" size={18} color="#fff" /></Pressable>}
-      {routeTriggerMessage ? <View accessibilityRole="alert" style={[styles.routeResult, { backgroundColor: routeTriggerMessage.includes('sent') ? colors.successSurface : colors.dangerSurface }]}><MaterialCommunityIcons name={routeTriggerMessage.includes('sent') ? 'check-circle-outline' : 'alert-circle-outline'} size={18} color={routeTriggerMessage.includes('sent') ? colors.success : colors.danger} /><Text style={{ color: colors.text, flex: 1, fontSize: 11, lineHeight: 16 }}>{routeTriggerMessage}</Text></View> : null}
-      <View style={[styles.routeLiveStatus, { borderColor: colors.border }]}><Text style={[styles.routeLiveLabel, { color: colors.muted }]}>CURRENT WARNING</Text><View style={styles.routeLiveValue}><View style={[styles.levelDot, { backgroundColor: activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? warningColor(activeWarning.warningLevel) : '#2E9B63' }]} /><Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>{activeWarning?.warningLevel && activeWarning.warningLevel !== 'none' ? `${activeWarning.warningLevel.toUpperCase()} · ${activeWarning.disasterType}` : 'Stable · Green zones'}</Text></View><Text style={{ color: colors.muted, fontSize: 11, lineHeight: 16 }}>The route command is separate. Sending it leaves this warning unchanged.</Text></View>
-    </ScrollView>}
+    </View>}
   </View></SafeAreaView>;
 }
 
@@ -281,5 +262,5 @@ const styles = StyleSheet.create({
   broadcastLayout: { flex: 1, minHeight: 0, gap: 10 }, broadcastHistory: { flex: 1, minHeight: 140, borderWidth: 1, borderRadius: 12, overflow: 'hidden' }, wideHistory: { flex: 1 }, mobileHistory: { flex: 0, height: 220 },
   noticeCard: { marginHorizontal: 10, borderWidth: 1, borderRadius: 10, padding: 11 }, noticeMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, levelBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 5 }, levelDot: { width: 7, height: 7, borderRadius: 4 }, levelOptions: { gap: 6, marginBottom: 10 }, levelOption: { minHeight: 37, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderRadius: 8, paddingHorizontal: 9 }, activeWarningBanner: { minHeight: 40, borderWidth: 1, borderRadius: 8, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 9 }, noticeMetaText: { fontSize: 10, marginTop: 2 }, noticeCategory: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: .5 }, noticeTitle: { fontSize: 13, fontWeight: '800', marginTop: 6 },
   composePane: { flex: 1.2, minWidth: 0, borderWidth: 1, borderRadius: 12 }, composeContent: { flexGrow: 1, padding: 12 }, label: { fontSize: 11, fontWeight: '700', marginBottom: 5 }, templates: { flexDirection: 'row', gap: 7 }, template: { minHeight: 35, paddingHorizontal: 10, justifyContent: 'center', borderWidth: 1, borderRadius: 8 }, input: { minHeight: 43, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, fontSize: 12 }, broadcastInput: { minHeight: 108, maxHeight: 230, borderWidth: 1, borderRadius: 8, padding: 10, fontSize: 12, lineHeight: 18 }, recipientBar: { minHeight: 39, borderRadius: 8, marginTop: 10, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }, publish: { minHeight: 46, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 10 },
-  routeCommandPane: { flex: 1, minHeight: 0, borderWidth: 1, borderRadius: 13, overflow: 'hidden' }, routeCommandContent: { flexGrow: 1, padding: 16, gap: 14, maxWidth: 900, width: '100%', alignSelf: 'center' }, routeHero: { minHeight: 142, borderRadius: 13, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 14 }, routeHeroIcon: { width: 52, height: 52, borderRadius: 16, backgroundColor: '#FFFFFF20', alignItems: 'center', justifyContent: 'center' }, routeHeroEyebrow: { color: '#FFD7D7', fontSize: 9, fontWeight: '900', letterSpacing: 1.1 }, routeHeroTitle: { color: '#FFFFFF', fontSize: 22, fontWeight: '900', marginTop: 5 }, routeHeroCopy: { color: '#F3DCDD', fontSize: 12, lineHeight: 18, marginTop: 5 }, routeFacts: { flexDirection: 'row', gap: 9, flexWrap: 'wrap' }, routeFact: { flex: 1, minWidth: 100, minHeight: 92, borderWidth: 1, borderRadius: 10, padding: 12, justifyContent: 'center', alignItems: 'center', gap: 3 }, routeFactValue: { fontSize: 21, fontWeight: '900' }, routeFactLabel: { fontSize: 10, fontWeight: '600' }, routeExplain: { borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 9 }, routeExplainText: { flex: 1, fontSize: 11, lineHeight: 17 }, routeTriggerButton: { minHeight: 56, borderRadius: 11, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10 }, routeTriggerLabel: { color: '#FFFFFF', fontSize: 13, fontWeight: '900', flexShrink: 1, textAlign: 'center' }, routeConfirm: { borderWidth: 1, borderRadius: 11, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 }, routeConfirmButton: { minHeight: 42, borderRadius: 9, backgroundColor: '#D32F2F', paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center' }, routeResult: { borderRadius: 9, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 8 }, routeLiveStatus: { minHeight: 68, borderWidth: 1, borderRadius: 10, padding: 11, gap: 4 }, routeLiveLabel: { fontSize: 9, fontWeight: '900', letterSpacing: .8 }, routeLiveValue: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  routeOption: { minHeight: 56, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 10 },
 });

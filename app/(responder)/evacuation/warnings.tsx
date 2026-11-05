@@ -1,2 +1,5 @@
-import EvacuationPlanningScreen from '../../../components/EvacuationPlanningScreen';
-export default function EvacuationRoute() { return <EvacuationPlanningScreen section="warnings" />; }
+import { Redirect } from 'expo-router';
+
+export default function EvacuationWarningsRedirect() {
+  return <Redirect href="/(responder)/communication/broadcasts" />;
+}
