@@ -1,8 +1,19 @@
-import { push, ref, serverTimestamp, set } from 'firebase/database';
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { push, ref } from 'firebase/database';
 import type { User } from 'firebase/auth';
-import { realtimeDb } from './firebase';
+import { app, realtimeDb } from './firebase';
 
 export const DISTRESS_MIN_RADIUS_METERS = 10;
+
+type DistressRequest = {
+  requestId: string;
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  needType?: string;
+  details?: string;
+};
+type DistressResponse = { signalId: string; accuracyMeters: number; accuracyKnown: boolean; radiusMeters: number; statusSynced: boolean };
 
 export async function sendDistressSignal(user: User, point: {
   latitude: number;
@@ -14,43 +25,19 @@ export async function sendDistressSignal(user: User, point: {
   if (!realtimeDb) {
     throw new Error('SENTINEL could not connect to its emergency server. Call 911 if you need immediate help.');
   }
-  const accuracyKnown = Number.isFinite(point.accuracy) && point.accuracy >= 0;
-  const accuracyMeters = accuracyKnown ? point.accuracy : -1;
-  const radiusMeters = accuracyKnown ? Math.max(DISTRESS_MIN_RADIUS_METERS, accuracyMeters) : DISTRESS_MIN_RADIUS_METERS;
-  const signalRef = push(ref(realtimeDb, 'distressSignals'));
-  if (!signalRef.key) throw new Error('Could not create a distress signal. Please call 911 if you need immediate help.');
-
-  const signal = {
-    signalId: signalRef.key,
-    userId: user.uid,
-    name: user.displayName ?? '',
-    email: user.email ?? '',
+  if (!app) throw new Error('Firebase is not configured. Call 911 if you need immediate help.');
+  const requestRef = push(ref(realtimeDb, 'distressSignals'));
+  if (!requestRef.key) throw new Error('Could not create a distress signal. Please call 911 if you need immediate help.');
+  const createSignal = httpsCallable<DistressRequest, DistressResponse>(getFunctions(app, 'asia-southeast1'), 'createDistressSignal');
+  const response = await createSignal({
+    requestId: requestRef.key,
     latitude: point.latitude,
     longitude: point.longitude,
-    accuracyMeters,
-    accuracyKnown,
-    radiusMeters,
+    accuracy: point.accuracy,
     needType: (point.needType || 'General emergency').slice(0, 60),
     ...(point.details?.trim() ? { details: point.details.trim().slice(0, 500) } : {}),
-    status: 'unassigned',
-    createdAt: serverTimestamp(),
-  };
-  // Write the signal first. The citizenDistress rule verifies ownership by
-  // reading the already stored distressSignals record, so a root-level
-  // multi-path update cannot satisfy that check against the old database state.
-  await set(signalRef, signal);
-  let statusSynced = true;
-  try {
-    await set(ref(realtimeDb, `citizenDistress/${user.uid}`), {
-      signalId: signalRef.key,
-      status: 'unassigned',
-      message: 'Your distress signal was sent. A response team has not acknowledged it yet.',
-      updatedAt: serverTimestamp(),
-    });
-  } catch {
-    // The main distress record is already saved and visible to responders.
-    // Avoid telling the citizen to resend and create a duplicate signal.
-    statusSynced = false;
-  }
-  return { signalId: signalRef.key, accuracyMeters, accuracyKnown, radiusMeters, statusSynced };
+  });
+  if (response.data.signalId !== requestRef.key) throw new Error('The server returned an invalid distress confirmation. Call 911 if you need immediate help.');
+  void user;
+  return response.data;
 }

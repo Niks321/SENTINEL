@@ -1,8 +1,7 @@
 import type { User } from 'firebase/auth';
 import { addDoc, collection, onSnapshot, orderBy, query, serverTimestamp, type Unsubscribe } from 'firebase/firestore';
-import { onValue, push, ref, serverTimestamp as realtimeServerTimestamp, set, update } from 'firebase/database';
+import { get, limitToLast, onValue, orderByChild, push, query as databaseQuery, ref, remove, serverTimestamp as realtimeServerTimestamp, set, update } from 'firebase/database';
 import { app, db, realtimeDb } from './firebase';
-import { isResponderEmail } from './portalAccess';
 
 export type CitizenRecord = {
   uid: string;
@@ -33,9 +32,13 @@ export function messageAgency(message: Pick<ChatMessage, 'senderRole' | 'senderA
   return 'MDRRMO';
 }
 export type SafetyBroadcast = { id: string; title: string; message: string; category: string; disasterType?: string; warningLevel?: WarningLevel; routeTrigger?: boolean; createdAt: number; createdBy: string };
+export const RESPONDER_FEED_LIMIT = 500;
 
 export function isEvacuationRouteTrigger(item: Pick<SafetyBroadcast, 'category' | 'routeTrigger'>) {
   return item.routeTrigger === true || item.category.trim().toLowerCase() === 'evacuation route';
+}
+export function isAllClearBroadcast(item: Pick<SafetyBroadcast, 'category'>) {
+  return item.category.trim().toLowerCase() === 'all clear';
 }
 export type ActiveWarning = { warningLevel: WarningLevel | 'none'; disasterType: string; title: string; message: string; updatedAt: number; updatedBy: string; broadcastId?: string };
 
@@ -44,12 +47,10 @@ function requireDb() {
   return { firestore: db, database: realtimeDb };
 }
 
-export function hasResponderAccess(user: Pick<User, 'email'>) {
-  return isResponderEmail(user.email);
-}
-
 export function subscribeCitizens(onUpdate: (citizens: CitizenRecord[]) => void, onError: (error: Error) => void): Unsubscribe {
   const { firestore } = requireDb();
+  // Do not order by createdAt: legacy citizen profiles may not have that field,
+  // and Firestore excludes such documents from ordered queries.
   return onSnapshot(collection(firestore, 'users'), snapshot => onUpdate(snapshot.docs.map(item => ({ ...item.data(), uid: item.id } as CitizenRecord))), error => onError(error));
 }
 
@@ -60,9 +61,15 @@ function subscribeNode<T>(path: string, onUpdate: (value: T) => void, onError: (
 
 export const subscribeStatuses = (callback: (value: Record<string, CitizenStatus>) => void, onError: (error: Error) => void) => subscribeNode('citizenSafety', callback, onError);
 export const subscribeLocations = (callback: (value: Record<string, LivePoint>) => void, onError: (error: Error) => void) => subscribeNode('liveLocations', callback, onError);
-export const subscribeDistressSignals = (callback: (value: Record<string, DistressReport>) => void, onError: (error: Error) => void) => subscribeNode('distressSignals', callback, onError);
-export const subscribeMapFeatures = (callback: (value: Record<string, Omit<MapFeature, 'id'>>) => void, onError: (error: Error) => void) => subscribeNode('mapFeatures', callback, onError);
-export const subscribeResponseReports = (callback: (value: Record<string, Omit<ResponderReport, 'id'>>) => void, onError: (error: Error) => void) => subscribeNode('responseReports', callback, onError);
+export const subscribeDistressSignals = (callback: (value: Record<string, DistressReport>) => void, onError: (error: Error) => void) => subscribeQuery('distressSignals', 'createdAt', callback, onError);
+export const subscribeMapFeatures = (callback: (value: Record<string, Omit<MapFeature, 'id'>>) => void, onError: (error: Error) => void) => subscribeQuery('mapFeatures', 'updatedAt', callback, onError);
+export const subscribeResponseReports = (callback: (value: Record<string, Omit<ResponderReport, 'id'>>) => void, onError: (error: Error) => void) => subscribeQuery('responseReports', 'createdAt', callback, onError);
+
+function subscribeQuery<T>(path: string, childKey: string, onUpdate: (value: T) => void, onError: (error: Error) => void): Unsubscribe {
+  const { database } = requireDb();
+  const bounded = databaseQuery(ref(database, path), orderByChild(childKey), limitToLast(RESPONDER_FEED_LIMIT));
+  return onValue(bounded, snapshot => onUpdate((snapshot.val() ?? {}) as T), onError);
+}
 
 export async function saveMapFeature(user: User, feature: Omit<MapFeature, 'id' | 'updatedAt' | 'createdBy'>) {
   const { database } = requireDb();
@@ -71,9 +78,9 @@ export async function saveMapFeature(user: User, feature: Omit<MapFeature, 'id' 
   await set(target, { ...feature, createdBy: user.uid, updatedAt: realtimeServerTimestamp() });
 }
 
-export async function removeMapFeature(id: string) {
+export async function removeMapFeature(_user: User, id: string) {
   const { database } = requireDb();
-  await set(ref(database, `mapFeatures/${id}`), null);
+  await remove(ref(database, `mapFeatures/${id}`));
 }
 
 export async function createResponseReport(user: User, report: Omit<ResponderReport, 'id' | 'createdAt' | 'createdBy'>) {
@@ -130,6 +137,14 @@ export function subscribeSafetyBroadcasts(onUpdate: BroadcastSubscriber['onUpdat
   };
 }
 
+export function subscribeLatestBroadcast(onUpdate: (broadcast: SafetyBroadcast | null) => void, onError: (error: Error) => void): Unsubscribe {
+  const { database } = requireDb();
+  return onValue(ref(database, 'latestBroadcast'), snapshot => {
+    const value = snapshot.val() as Omit<SafetyBroadcast, 'id'> & { id?: string } | null;
+    onUpdate(value && typeof value.id === 'string' ? { ...value, id: value.id } : null);
+  }, onError);
+}
+
 export function subscribeActiveWarning(onUpdate: (value: ActiveWarning | null) => void, onError: (error: Error) => void): Unsubscribe {
   return subscribeNode('activeWarning', value => {
     const warning = value as ActiveWarning | null;
@@ -143,13 +158,67 @@ export async function sendSafetyBroadcast(user: User, item: Omit<SafetyBroadcast
   if (!target.key) throw new Error('Could not create the safety alert.');
   await update(ref(database), {
     [`broadcasts/${target.key}`]: { ...item, createdBy: user.uid, createdAt: realtimeServerTimestamp() },
+    latestBroadcast: { ...item, id: target.key, createdBy: user.uid, createdAt: realtimeServerTimestamp() },
     activeWarning: { warningLevel: item.warningLevel, disasterType: item.disasterType, title: item.title, message: item.message, broadcastId: target.key, updatedBy: user.uid, updatedAt: realtimeServerTimestamp() },
   });
 }
 
 export async function clearActiveWarning(user: User) {
   const { database } = requireDb();
-  await set(ref(database, 'activeWarning'), { warningLevel: 'none', disasterType: 'None', title: 'No active warning', message: 'No active warning.', updatedBy: user.uid, updatedAt: realtimeServerTimestamp() });
+  const target = push(ref(database, 'broadcasts'));
+  if (!target.key) throw new Error('Could not publish the all-clear notice.');
+  const message = 'Responders have cleared the active warning. Marked danger zones are now shown as stable in SENTINEL. Continue to follow official local guidance and any new instructions.';
+  const notice = {
+    title: 'All clear: active warning cleared',
+    message,
+    category: 'All clear',
+    disasterType: 'None',
+    warningLevel: 'yellow' as const,
+    routeTrigger: false,
+    createdBy: user.uid,
+    createdAt: realtimeServerTimestamp(),
+  };
+  await update(ref(database), {
+    [`broadcasts/${target.key}`]: notice,
+    latestBroadcast: { ...notice, id: target.key },
+    activeWarning: { warningLevel: 'none', disasterType: 'None', title: notice.title, message, broadcastId: target.key, updatedBy: user.uid, updatedAt: realtimeServerTimestamp() },
+  });
+}
+
+export async function removeSafetyBroadcast(user: User, broadcastId: string) {
+  const { database } = requireDb();
+  const [latestSnapshot, warningSnapshot] = await Promise.all([
+    get(ref(database, 'latestBroadcast')),
+    get(ref(database, 'activeWarning')),
+  ]);
+  const latest = latestSnapshot.val() as { id?: string } | null;
+  const warning = warningSnapshot.val() as { broadcastId?: string } | null;
+  const changes: Record<string, unknown> = { [`broadcasts/${broadcastId}`]: null };
+  if (latest?.id === broadcastId) changes.latestBroadcast = null;
+  if (warning?.broadcastId === broadcastId) {
+    changes.activeWarning = {
+      warningLevel: 'none', disasterType: 'None', title: 'No active alert',
+      message: 'The responder team removed the current alert.', updatedBy: user.uid,
+      updatedAt: realtimeServerTimestamp(),
+    };
+  }
+  await update(ref(database), changes);
+}
+
+export async function clearSafetyBroadcastHistory(user: User) {
+  const { database } = requireDb();
+  const historySnapshot = await get(ref(database, 'broadcasts'));
+  const history = historySnapshot.val() as Record<string, unknown> | null;
+  const changes: Record<string, unknown> = {
+    latestBroadcast: null,
+    activeWarning: {
+      warningLevel: 'none', disasterType: 'None', title: 'No active alert',
+      message: 'The responder team cleared broadcast history.', updatedBy: user.uid,
+      updatedAt: realtimeServerTimestamp(),
+    },
+  };
+  Object.keys(history ?? {}).forEach(id => { changes[`broadcasts/${id}`] = null; });
+  await update(ref(database), changes);
 }
 
 export function subscribeConversation(citizenUid: string, callback: (messages: ChatMessage[]) => void, onError: (error: Error) => void): Unsubscribe {

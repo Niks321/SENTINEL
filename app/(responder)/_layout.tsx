@@ -3,10 +3,10 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions,
 import { Redirect, router, Tabs, useLocalSearchParams, useSegments } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { hasResponderAccess } from '../../lib/responderService';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../theme';
 import { ResponderDataProvider } from '../../hooks/useResponderData';
+import { ResponderSignOutButton } from '../../components/ResponderHeader';
 
 type PageName = 'index' | 'map' | 'weather' | 'users' | 'reports' | 'communication' | 'evacuation' | 'assessment';
 type SubPage = { title: string; icon: keyof typeof MaterialCommunityIcons.glyphMap; page: PageName; section?: string };
@@ -44,7 +44,7 @@ export default function ResponderLayout() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { user } = useAuth();
+  const { user, responderAuthorized } = useAuth();
   const segments = useSegments();
   const params = useLocalSearchParams<{ section?: string }>();
   const current = segments[segments.length - 1] || 'index';
@@ -54,14 +54,16 @@ export default function ResponderLayout() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ operations: true });
   const desktop = Platform.OS === 'web' && width >= 960;
   if (!user) return <Redirect href="/(auth)/login" />;
-  if (!hasResponderAccess(user)) return <Redirect href="/(tabs)" />;
+  if (!responderAuthorized) return <Redirect href="/(tabs)" />;
 
   const tabs = <Tabs screenOptions={({ route }) => ({
     headerShown: false,
     tabBarActiveTintColor: colors.primary,
     tabBarInactiveTintColor: colors.muted,
-    tabBarStyle: desktop ? { display: 'none' } : { backgroundColor: colors.surface, borderTopColor: colors.border, height: 58 + insets.bottom, paddingTop: 5, paddingBottom: Math.max(insets.bottom, 7), elevation: 0 },
-    tabBarLabelStyle: { fontSize: 10, fontWeight: '600', marginTop: 1 },
+    tabBarActiveBackgroundColor: colors.secondary,
+    tabBarStyle: desktop ? { display: 'none' } : { backgroundColor: colors.navy, borderTopColor: colors.navy, borderTopWidth: 0, height: 68 + insets.bottom, paddingTop: 5, paddingBottom: Math.max(insets.bottom, 9), elevation: 12, shadowColor: '#16324F', shadowOpacity: 0.1, shadowRadius: 18, shadowOffset: { width: 0, height: -6 } },
+    tabBarItemStyle: { marginHorizontal: 2, marginVertical: 5, borderRadius: 15 },
+    tabBarLabelStyle: { fontSize: 9, fontWeight: '700', marginTop: 1 },
     tabBarIcon: ({ color, size }) => <MaterialCommunityIcons name={navGroups.flatMap(group => group.children).find(item => item.page === route.name)?.icon ?? 'circle-outline'} color={typeof color === 'string' ? color : colors.primary} size={size} />,
   })}>
     <Tabs.Screen name="index" options={{ title: 'Overview' }} />
@@ -110,7 +112,7 @@ export default function ResponderLayout() {
       <View style={styles.sidebarFooter}><View style={styles.onlineDot} /><Text style={styles.footerText}>MISAMIS OCCIDENTAL</Text><Text numberOfLines={1} style={styles.footerEmail}>{user.email}</Text></View>
     </View>
     <View style={styles.mainArea}>
-      <View style={[styles.topBar, { backgroundColor: colors.surface, borderBottomColor: colors.border, paddingTop: Math.max(insets.top, 12) }]}><View><Text style={[styles.topTitle, { color: colors.text }]}>Emergency response center</Text><Text style={[styles.topSub, { color: colors.muted }]}>Authorized personnel workspace</Text></View><MaterialCommunityIcons name="shield-check-outline" size={22} color={colors.primary} /></View>
+      <View style={[styles.topBar, { backgroundColor: colors.surface, borderBottomColor: colors.border, paddingTop: Math.max(insets.top, 12) }]}><View><Text style={[styles.topTitle, { color: colors.text }]}>Emergency response center</Text><Text style={[styles.topSub, { color: colors.muted }]}>Authorized personnel workspace</Text></View><ResponderSignOutButton showLabel /></View>
       <View style={styles.pageArea}>{tabs}</View>
     </View>
   </View></ResponderDataProvider>;
@@ -118,7 +120,7 @@ export default function ResponderLayout() {
 
 const styles = StyleSheet.create({
   desktopRoot: { flex: 1, flexDirection: 'row', minHeight: 0 },
-  sidebar: { width: 252, paddingHorizontal: 17 }, brand: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 11 }, brandIcon: { width: 42, height: 42, borderRadius: 9, backgroundColor: '#FFFFFF20', alignItems: 'center', justifyContent: 'center' }, brandName: { color: '#FFFFFF', fontSize: 17, fontWeight: '800', letterSpacing: 1.2 }, brandCaption: { color: '#C6D3E2', fontSize: 9, fontWeight: '700', letterSpacing: 0.9, marginTop: 3 },
-  rule: { height: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF35', marginVertical: 14 }, navScroll: { flex: 1, minHeight: 0 }, navScrollContent: { gap: 7, paddingBottom: 12 }, navCaption: { color: '#AFC0D2', fontSize: 10, fontWeight: '700', letterSpacing: 1, marginBottom: 3, marginLeft: 10 }, navGroup: { gap: 3 }, navItem: { minHeight: 43, borderRadius: 8, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 9 }, navParent: { backgroundColor: '#FFFFFF08' }, navText: { color: '#D7E0EA', fontSize: 12, fontWeight: '600', flex: 1 }, subNav: { marginLeft: 13, paddingLeft: 9, borderLeftWidth: 1, borderLeftColor: '#FFFFFF32', gap: 2 }, subNavItem: { minHeight: 36, borderRadius: 7, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 8 }, subNavRail: { width: 3, height: 18, borderRadius: 2, backgroundColor: 'transparent' }, subNavRailActive: { backgroundColor: '#80C5FF' }, subNavText: { color: '#BFCBDC', fontSize: 11, fontWeight: '500', flex: 1 }, activeMark: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#FFFFFF' }, sidebarFooter: { marginTop: 'auto', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#FFFFFF35', paddingTop: 16 }, onlineDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#75C892', marginBottom: 8 }, footerText: { color: '#D7E0EA', fontSize: 10, fontWeight: '700', letterSpacing: 0.5 }, footerEmail: { color: '#AFC0D2', fontSize: 10, marginTop: 5 },
-  mainArea: { flex: 1, minWidth: 0, minHeight: 0, alignItems: 'center' }, topBar: { width: '100%', minHeight: 68, paddingHorizontal: 26, paddingBottom: 12, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, topTitle: { fontSize: 15, fontWeight: '700' }, topSub: { fontSize: 11, marginTop: 3 }, pageArea: { flex: 1, width: '100%', maxWidth: 1600, minHeight: 0 },
+  sidebar: { width: 272, paddingHorizontal: 20 }, brand: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12 }, brandIcon: { width: 46, height: 46, borderRadius: 16, backgroundColor: '#FFFFFF20', alignItems: 'center', justifyContent: 'center' }, brandName: { color: '#FFFFFF', fontSize: 18, fontWeight: '900', letterSpacing: 1.25 }, brandCaption: { color: '#C6D3CE', fontSize: 8, fontWeight: '800', letterSpacing: 1, marginTop: 4 },
+  rule: { height: StyleSheet.hairlineWidth, backgroundColor: '#FFFFFF35', marginVertical: 18 }, navScroll: { flex: 1, minHeight: 0 }, navScrollContent: { gap: 9, paddingBottom: 14 }, navCaption: { color: '#AFC0D0', fontSize: 9, fontWeight: '800', letterSpacing: 1.2, marginBottom: 5, marginLeft: 10 }, navGroup: { gap: 4 }, navItem: { minHeight: 47, borderRadius: 14, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 10 }, navParent: { backgroundColor: '#FFFFFF0C' }, navText: { color: '#D7E0E8', fontSize: 12, fontWeight: '700', flex: 1 }, subNav: { marginLeft: 14, paddingLeft: 10, borderLeftWidth: 1, borderLeftColor: '#FFFFFF32', gap: 3 }, subNavItem: { minHeight: 39, borderRadius: 11, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 9 }, subNavRail: { width: 3, height: 18, borderRadius: 2, backgroundColor: 'transparent' }, subNavRailActive: { backgroundColor: '#FF6B35' }, subNavText: { color: '#BFCBDC', fontSize: 11, fontWeight: '600', flex: 1 }, activeMark: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#FF6B35' }, sidebarFooter: { marginTop: 'auto', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#FFFFFF35', paddingTop: 17 }, onlineDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#75C892', marginBottom: 9 }, footerText: { color: '#D7E0E8', fontSize: 9, fontWeight: '800', letterSpacing: 0.6 }, footerEmail: { color: '#AFC0D0', fontSize: 10, marginTop: 6 },
+  mainArea: { flex: 1, minWidth: 0, minHeight: 0, alignItems: 'center' }, topBar: { width: '100%', minHeight: 76, paddingHorizontal: 30, paddingBottom: 12, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, topTitle: { fontSize: 16, fontWeight: '800', letterSpacing: -0.2 }, topSub: { fontSize: 11, marginTop: 4 }, pageArea: { flex: 1, width: '100%', maxWidth: 1600, minHeight: 0 },
 });

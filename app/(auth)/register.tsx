@@ -4,6 +4,7 @@ import { Link, router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '../../components/Button';
+import { BackButton } from '../../components/BackButton';
 import { Card } from '../../components/Card';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { SelectField, type SelectOption } from '../../components/SelectField';
@@ -15,6 +16,8 @@ import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../theme';
 
 const extensionOptions: SelectOption[] = ['', 'Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].map(value => ({ label: value || 'None', value }));
+type RegistrationField = 'lastName' | 'firstName' | 'municipality' | 'barangay' | 'street' | 'email' | 'password' | 'confirmPassword';
+type RegistrationErrors = Partial<Record<RegistrationField, string>>;
 
 export default function RegisterScreen() {
   const { colors, spacing } = useTheme();
@@ -35,6 +38,7 @@ export default function RegisterScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<RegistrationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const municipality = municipalities.find(item => item.code === municipalityCode)?.name ?? '';
   const barangay = barangays.find(item => item.code === barangayCode)?.name ?? '';
@@ -89,23 +93,27 @@ export default function RegisterScreen() {
 
   const updateEmail = (value: string) => {
     setEmail(value);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+      setFieldErrors(current => ({ ...current, email: undefined }));
+    }
   };
 
   const submit = async () => {
     const emailValue = email.trim().toLowerCase();
-    if (!lastName.trim() || !firstName.trim() || !municipality || !barangay || !street.trim() || !emailValue) {
-      Alert.alert('Missing details', 'Complete your name, address, and email before registering.');
-      return;
-    }
-
-    if (password.length < 8) {
-      Alert.alert('Password too short', 'Use at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      Alert.alert('Passwords do not match', 'Check the password and confirmation fields.');
-      return;
-    }
+    const errors: RegistrationErrors = {};
+    if (!lastName.trim()) errors.lastName = 'This field is required.';
+    if (!firstName.trim()) errors.firstName = 'This field is required.';
+    if (!municipality) errors.municipality = 'Select a city or municipality.';
+    if (!barangay) errors.barangay = 'Select a barangay.';
+    if (!street.trim()) errors.street = 'This field is required.';
+    if (!emailValue) errors.email = 'This field is required.';
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) errors.email = 'Enter a valid email address.';
+    if (!password) errors.password = 'This field is required.';
+    else if (password.length < 8) errors.password = 'Use at least 8 characters.';
+    if (!confirmPassword) errors.confirmPassword = 'This field is required.';
+    else if (password !== confirmPassword) errors.confirmPassword = 'Passwords do not match.';
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) return;
 
     const fullName = [firstName, middleName, lastName, nameExtension].map(value => value.trim()).filter(Boolean).join(' ');
     const profile: CitizenProfile = {
@@ -142,14 +150,12 @@ export default function RegisterScreen() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.base, paddingBottom: 24 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} style={styles.back}>
-            <MaterialCommunityIcons name="arrow-left" size={22} color={colors.text} />
-          </Pressable>
+          <BackButton />
           <ScreenHeader title="Create account" subtitle="Register in Misamis Occidental" />
           <Card style={styles.formCard}>
             <Text style={[styles.section, { color: colors.text }]}>Personal details</Text>
-            <TextField label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="family-name" value={lastName} onChangeText={setLastName} />
-            <TextField label="First name" placeholder="First name" autoCapitalize="words" autoComplete="given-name" value={firstName} onChangeText={setFirstName} />
+            <TextField label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="family-name" value={lastName} error={fieldErrors.lastName} onChangeText={value => { setLastName(value); if (value.trim()) setFieldErrors(current => ({ ...current, lastName: undefined })); }} />
+            <TextField label="First name" placeholder="First name" autoCapitalize="words" autoComplete="given-name" value={firstName} error={fieldErrors.firstName} onChangeText={value => { setFirstName(value); if (value.trim()) setFieldErrors(current => ({ ...current, firstName: undefined })); }} />
             <View style={styles.nameRow}>
               <View style={styles.middleName}><TextField label="MI / Middle name" placeholder="Optional" autoCapitalize="words" value={middleName} onChangeText={setMiddleName} /></View>
               <View style={styles.extension}><SelectField label="Ext." placeholder="None" value={nameExtension} options={extensionOptions} onSelect={setNameExtension} /></View>
@@ -160,8 +166,9 @@ export default function RegisterScreen() {
               label="City / Municipality"
               placeholder="Select a city or municipality"
               value={municipalityCode}
+              error={fieldErrors.municipality}
               options={municipalityOptions}
-              onSelect={code => void chooseMunicipality(code)}
+              onSelect={code => { setFieldErrors(current => ({ ...current, municipality: undefined, barangay: undefined })); void chooseMunicipality(code); }}
               loading={loadingMunicipalities}
               searchable
               hint={loadingMunicipalities ? 'Loading Misamis Occidental locations…' : undefined}
@@ -170,8 +177,9 @@ export default function RegisterScreen() {
               label="Barangay"
               placeholder={municipalityCode ? 'Select a barangay' : 'Choose city / municipality first'}
               value={barangayCode}
+              error={fieldErrors.barangay}
               options={barangayOptions}
-              onSelect={setBarangayCode}
+              onSelect={code => { setBarangayCode(code); if (code) setFieldErrors(current => ({ ...current, barangay: undefined })); }}
               disabled={!municipalityCode || loadingBarangays || barangayOptions.length === 0}
               loading={loadingBarangays}
               searchable
@@ -180,7 +188,7 @@ export default function RegisterScreen() {
               <Text style={{ color: colors.danger, fontSize: 12, flex: 1 }}>{locationError} Tap to retry.</Text>
               <MaterialCommunityIcons name="refresh" size={18} color={colors.primary} />
             </Pressable> : null}
-            <TextField label="Street" placeholder="House number, street, or sitio" autoCapitalize="words" value={street} onChangeText={setStreet} />
+            <TextField label="Street" placeholder="House number, street, or sitio" autoCapitalize="words" value={street} error={fieldErrors.street} onChangeText={value => { setStreet(value); if (value.trim()) setFieldErrors(current => ({ ...current, street: undefined })); }} />
 
             <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Emergency assistance needs</Text>
             <Text style={[styles.supportHint, { color: colors.muted }]}>Optional. Choose “No” or select any that apply to you or someone in your household.</Text>
@@ -188,9 +196,9 @@ export default function RegisterScreen() {
             <View style={[styles.privacyNote, { backgroundColor: colors.surfaceAlt }]}><MaterialCommunityIcons name="lock-outline" size={15} color={colors.muted} /><Text style={[styles.privacyText, { color: colors.muted }]}>This is private profile information for emergency planning. You can leave it blank or change it later in Edit Profile.</Text></View>
 
             <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Account</Text>
-            <TextField label="Email address" placeholder="name@example.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" value={email} onChangeText={updateEmail} />
-            <TextField label="Password" placeholder="At least 8 characters" autoComplete="new-password" secureToggle value={password} onChangeText={setPassword} />
-            <TextField label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" secureToggle value={confirmPassword} onChangeText={setConfirmPassword} />
+            <TextField label="Email address" placeholder="name@example.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" value={email} error={fieldErrors.email} onChangeText={updateEmail} />
+            <TextField label="Password" placeholder="At least 8 characters" autoComplete="new-password" secureToggle value={password} error={fieldErrors.password} onChangeText={value => { setPassword(value); if (value.length >= 8) setFieldErrors(current => ({ ...current, password: undefined })); if (confirmPassword && value === confirmPassword) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
+            <TextField label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" secureToggle value={confirmPassword} error={fieldErrors.confirmPassword} onChangeText={value => { setConfirmPassword(value); if (value && value === password) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
             {!configured && <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>Firebase is not configured. Add project settings to .env before registering.</Text>}
             <Button
               title={submitting ? 'Registering...' : 'Register'}
@@ -208,7 +216,6 @@ export default function RegisterScreen() {
 }
 
 const styles = StyleSheet.create({
-  back: { minHeight: 48, width: 48, justifyContent: 'center', marginBottom: 8 },
   formCard: { padding: 18 },
   section: { fontSize: 14, fontWeight: '700', marginBottom: 14 },
   sectionSpaced: { marginTop: 4 },

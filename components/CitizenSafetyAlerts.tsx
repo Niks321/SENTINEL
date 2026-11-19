@@ -2,19 +2,30 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Card } from './Card';
-import { subscribeActiveWarning, type ActiveWarning, type WarningLevel } from '../lib/responderService';
+import { isAllClearBroadcast, subscribeActiveWarning, subscribeLatestBroadcast, type ActiveWarning, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
 import { useTheme } from '../theme';
 
 export function CitizenSafetyAlerts() {
   const { colors } = useTheme();
   const [warning, setWarning] = useState<ActiveWarning | null>(null);
+  const [latestBroadcast, setLatestBroadcast] = useState<SafetyBroadcast | null>(null);
   useEffect(() => {
     try { return subscribeActiveWarning(setWarning, () => setWarning(null)); }
     catch { return undefined; }
   }, []);
+  useEffect(() => {
+    try { return subscribeLatestBroadcast(setLatestBroadcast, () => setLatestBroadcast(null)); }
+    catch { return undefined; }
+  }, []);
   // Broadcast history includes route requests and previously cleared warnings.
   // Only the active state should appear as a current warning on the dashboard.
-  if (!warning || warning.warningLevel === 'none') return null;
+  if (!warning || warning.warningLevel === 'none') {
+    if (!latestBroadcast || !isAllClearBroadcast(latestBroadcast)) return null;
+    return <Card style={styles.card}>
+      <View style={[styles.icon, { backgroundColor: colors.successSurface }]}><MaterialCommunityIcons name="check-decagram-outline" size={20} color={colors.success} /></View>
+      <View style={{ flex: 1 }}><Text style={[styles.eyebrow, { color: colors.success }]}>ALL CLEAR · RESPONSE TEAM</Text><Text style={[styles.title, { color: colors.text }]}>{latestBroadcast.title}</Text><Text style={[styles.message, { color: colors.muted }]}>{latestBroadcast.message}</Text></View>
+    </Card>;
+  }
   const levelColor: Record<WarningLevel, string> = { yellow: '#B88900', orange: '#D96712', red: '#D32F2F' };
   const color = levelColor[warning.warningLevel];
   return <Card style={styles.card}>

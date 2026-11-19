@@ -1,4 +1,4 @@
-import {
+ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
@@ -12,7 +12,6 @@ import * as Crypto from 'expo-crypto';
 import { db, isFirebaseConfigured } from './firebase';
 import { auth, ensureAuthPersistence } from './firebaseAuth';
 import { endLiveLocation } from './liveLocationService';
-import { isResponderEmail } from './portalAccess';
 
 export type CitizenProfile = {
   fullName: string;
@@ -45,9 +44,6 @@ export async function login(email: string, password: string) {
 
 export async function register(profile: CitizenProfile, password: string) {
   const { auth: firebaseAuth, db: firestore } = requireServices();
-  if (isResponderEmail(profile.email)) {
-    throw new Error('This email is reserved for responder access. Use a different email to register as a citizen.');
-  }
   const normalize = (value?: string) => (value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
   const identity = [profile.firstName, profile.middleName, profile.lastName, profile.nameExtension].map(normalize).join('|');
   const identityKey = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, identity);
@@ -171,19 +167,28 @@ export function getAuthErrorMessage(error: unknown) {
   const code = (error as { code?: string })?.code;
   switch (code) {
     case 'auth/configuration-not-found':
-    case 'auth/operation-not-allowed':
-      return 'Email/password sign-in is not enabled for the Firebase project. In Firebase Console, open Authentication → Sign-in method, enable Email/Password, and save.';
+    case 'auth/operation-not-allowed': return 'Email and password sign-in is not enabled for this project. Contact the app administrator.';
+    case 'auth/invalid-login-credentials':
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found': return 'Email or password is incorrect.';
-    case 'auth/email-already-in-use': return 'An account already exists with this email.';
+    case 'auth/email-already-in-use': return 'An account already exists with this email. Sign in or use a different email.';
     case 'auth/invalid-email': return 'Enter a valid email address.';
-    case 'auth/weak-password': return 'Choose a stronger password (at least 6 characters).';
-    case 'auth/network-request-failed': return 'Network error. Check your connection and try again.';
+    case 'auth/missing-email': return 'Enter your email address.';
+    case 'auth/missing-password': return 'Enter your password.';
+    case 'auth/weak-password': return 'Choose a stronger password (at least 8 characters).';
+    case 'auth/user-disabled': return 'This account is disabled. Contact the app administrator for help.';
+    case 'auth/email-not-verified':
+    case 'auth/unverified-email': return 'Verify your email using the link we sent, then try again.';
+    case 'auth/expired-action-code': return 'This verification link has expired. Request a new link and try again.';
+    case 'auth/invalid-action-code': return 'This verification link is invalid or has already been used. Request a new link if needed.';
+    case 'auth/network-request-failed': return 'Could not connect to the sign-in service. Check your internet connection and try again.';
     case 'unavailable':
     case 'deadline-exceeded': return 'Could not reach Firebase. Check your internet connection and try again.';
     case 'permission-denied': return 'Firestore denied this request. Check the Firebase security rules.';
     case 'auth/too-many-requests': return 'Too many attempts. Wait a little while and try again.';
-    default: return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+    default:
+      if (typeof code === 'string' && code.startsWith('auth/')) return 'We could not complete that authentication request. Check your details and try again.';
+      return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
   }
 }

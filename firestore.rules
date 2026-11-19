@@ -1,9 +1,10 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isMDRRMO() {
+    function isResponder() {
       return request.auth != null
-        && request.auth.token.email == 'admin@example.com';
+        && request.auth.token.responder == true
+        && request.auth.token.email_verified == true;
     }
 
     match /users/{userId} {
@@ -22,7 +23,7 @@ service cloud.firestore {
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == 'citizen';
       allow read: if request.auth != null
-        && (request.auth.uid == userId || isMDRRMO());
+        && (request.auth.uid == userId || isResponder());
       allow delete: if request.auth != null && request.auth.uid == userId;
       allow update: if request.auth != null
         && request.auth.uid == userId
@@ -50,10 +51,10 @@ service cloud.firestore {
 
     match /communications/{citizenUid}/messages/{messageId} {
       allow read: if request.auth != null
-        && (request.auth.uid == citizenUid || isMDRRMO());
+        && (request.auth.uid == citizenUid || isResponder());
       allow create: if request.auth != null
         && ((request.auth.uid == citizenUid && request.resource.data.senderRole == 'citizen')
-          || (isMDRRMO() && request.resource.data.senderRole == 'responder'))
+          || (isResponder() && request.resource.data.senderRole == 'responder'))
         && request.resource.data.keys().hasOnly(['senderUid', 'senderRole', 'senderName', 'senderAgency', 'text', 'createdAt'])
         && request.resource.data.senderUid == request.auth.uid
         && request.resource.data.createdAt is timestamp

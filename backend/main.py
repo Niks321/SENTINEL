@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -26,6 +29,10 @@ origins = [item.strip() for item in os.getenv("SENTINEL_CORS_ORIGINS", "http://l
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 bearer = HTTPBearer(auto_error=False)
 data_source: FirebaseDataSource | None = None
+RATE_WINDOW_SECONDS = 60
+ASSESSMENT_REQUESTS_PER_WINDOW = 30
+_assessment_requests: dict[str, deque[float]] = defaultdict(deque)
+_assessment_requests_lock = threading.Lock()
 
 
 class AssessmentRequest(BaseModel):
@@ -49,9 +56,8 @@ def require_responder(credentials: HTTPAuthorizationCredentials | None = Depends
         claims = auth.verify_id_token(credentials.credentials, check_revoked=True)
     except Exception:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="The Firebase ID token is invalid or expired.") from None
-    configured_emails = {value.strip().lower() for value in os.getenv("SENTINEL_RESPONDER_EMAILS", "admin@example.com").split(",") if value.strip()}
     email = str(claims.get("email") or "").lower()
-    if claims.get("role") != "responder" and email not in configured_emails:
+    if claims.get("responder") is not True or claims.get("email_verified") is not True:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Responder access is required.")
     return {"uid": str(claims.get("uid") or claims.get("sub") or ""), "email": email}
 
@@ -66,6 +72,29 @@ def get_data_source() -> FirebaseDataSource:
     return data_source
 
 
+def enforce_assessment_rate_limit(responder: dict = Depends(require_responder)) -> dict:
+    """Apply a per-process safeguard; the deployment gateway must enforce the shared production quota."""
+    now = time.monotonic()
+    uid = responder["uid"]
+    with _assessment_requests_lock:
+        requests = _assessment_requests[uid]
+        while requests and now - requests[0] >= RATE_WINDOW_SECONDS:
+            requests.popleft()
+        if len(requests) >= ASSESSMENT_REQUESTS_PER_WINDOW:
+            retry_after = max(1, int(RATE_WINDOW_SECONDS - (now - requests[0])))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Assessment request limit reached. Try again shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        requests.append(now)
+        if len(_assessment_requests) > 10_000:
+            stale_uids = [key for key, values in _assessment_requests.items() if not values or now - values[-1] >= RATE_WINDOW_SECONDS]
+            for stale_uid in stale_uids:
+                _assessment_requests.pop(stale_uid, None)
+    return responder
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "SENTINEL responder assessment"}
@@ -74,7 +103,7 @@ def health() -> dict[str, str]:
 @app.post("/v1/assessments")
 def assess(
     request: AssessmentRequest,
-    _: dict = Depends(require_responder),
+    _: dict = Depends(enforce_assessment_rate_limit),
     source: FirebaseDataSource = Depends(get_data_source),
 ) -> dict:
     try:
@@ -94,7 +123,7 @@ def assess(
 @app.post("/v1/assessments/review")
 def record_review(
     request: ReviewRequest,
-    responder: dict = Depends(require_responder),
+    responder: dict = Depends(enforce_assessment_rate_limit),
     source: FirebaseDataSource = Depends(get_data_source),
 ) -> dict[str, str]:
     # Confirm the referenced incident still exists before recording a review.

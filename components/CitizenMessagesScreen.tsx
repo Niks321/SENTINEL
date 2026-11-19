@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { BackButton } from './BackButton';
 import { ScreenHeader } from './ScreenHeader';
 import { useAuth } from '../providers/AuthProvider';
 import { sendCommunicationMessage, subscribeConversation, type ChatMessage } from '../lib/responderService';
@@ -60,7 +60,7 @@ export default function CitizenMessagesScreen({ showBack = true }: { showBack?: 
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top', 'left', 'right']}>
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={{ flex: 1, paddingHorizontal: spacing.base, paddingTop: 8, paddingBottom: 8 }}>
-        {showBack && <Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={colors.primary} /><Text style={{ color: colors.primary, fontWeight: '700' }}>Back</Text></Pressable>}
+        {showBack && <BackButton />}
         <ScreenHeader title="Messages" subtitle="Private conversation with the MDRRMO response team." />
 
         <View style={[styles.serviceCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -112,7 +112,6 @@ export default function CitizenMessagesScreen({ showBack = true }: { showBack?: 
 }
 
 const styles = StyleSheet.create({
-  back: { minHeight: 35, flexDirection: 'row', alignItems: 'center', gap: 6 },
   serviceCard: { borderWidth: 1, borderRadius: 14, padding: 12, marginBottom: 9 },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 10 },
   headingIcon: { width: 35, height: 35, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },

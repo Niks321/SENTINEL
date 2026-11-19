@@ -5,6 +5,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Card } from '../../components/Card';
+import { BackButton } from '../../components/BackButton';
 import { ResponderHeader } from '../../components/ResponderHeader';
 import { useAuth } from '../../providers/AuthProvider';
 import { getIncidentAssessment, recordAssessmentReview, type AssessmentRequest, type AssessmentSource, type ReviewAction } from '../../lib/assessmentService';
@@ -63,6 +64,7 @@ export default function IncidentAssessmentScreen() {
   const bulletList = (items: unknown, empty: string) => lines(items).length ? lines(items).map((item, index) => <Text key={`${index}-${item}`} style={[styles.body, { color: colors.text }]}>• {item}</Text>) : <Text style={[styles.body, { color: colors.muted }]}>{empty}</Text>;
 
   return <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]} edges={['top']}><ScrollView contentContainerStyle={{ padding: spacing.base, paddingBottom: 32, maxWidth: 1100, width: '100%', alignSelf: 'center' }}>
+    <BackButton label="Previous page" />
     <ResponderHeader title="Incident assessment" subtitle="Evidence-led responder decision support · human review required" />
     {!request && <Card style={{ marginTop: 12 }}><Text style={[styles.sectionTitle, { color: colors.text }]}>Choose an incident to assess</Text><Text style={[styles.body, { color: colors.muted, marginTop: 6 }]}>Open this page from a response report or a citizen conversation to assess its available incident data.</Text></Card>}
     {request && assessmentFor !== requestKey && errorFor !== requestKey && <Card style={[styles.loading, { marginTop: 12 }]}><ActivityIndicator color={colors.primary} /><Text style={[styles.body, { color: colors.muted }]}>Loading stored incident, map, and available weather context…</Text></Card>}

@@ -4,6 +4,7 @@ import { Redirect, router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '../components/Button';
+import { BackButton } from '../components/BackButton';
 import { Card } from '../components/Card';
 import { IconTile } from '../components/IconTile';
 import { ScreenHeader } from '../components/ScreenHeader';
@@ -39,6 +40,7 @@ export default function EditProfileScreen() {
   if (!user) return <Redirect href="/(auth)/login" />;
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}><ScrollView contentContainerStyle={{ padding: spacing.base }}>
+    <BackButton label="Profile" onPress={() => router.replace('/(tabs)/profile')} />
     <ScreenHeader title="Edit profile" />
     {loading ? <Card><ActivityIndicator color={colors.primary} /></Card> : <>
       <Card>

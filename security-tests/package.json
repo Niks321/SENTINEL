@@ -1,0 +1,12 @@
+{
+  "name": "sentinel-security-emulator-tests",
+  "private": true,
+  "scripts": {
+    "test": "firebase emulators:exec --project demo-sentinel-authz-test --only firestore,database \"node authorization.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^13.0.0",
+    "firebase-tools": "^14.0.0"
+  }
+}

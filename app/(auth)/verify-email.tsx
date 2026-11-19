@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '../../components/Button';
+import { BackButton } from '../../components/BackButton';
 import { Card } from '../../components/Card';
 import { getAuthErrorMessage, logout, resendVerificationEmail } from '../../lib/authService';
 import { useAuth } from '../../providers/AuthProvider';
@@ -49,6 +50,7 @@ export default function VerifyEmailScreen() {
   };
 
   return <SafeAreaView style={[styles.container, { backgroundColor: colors.background, padding: spacing.lg }]}>
+    <BackButton label={user ? 'Profile' : 'Sign in'} onPress={() => router.replace(user ? '/(tabs)/profile' : '/(auth)/login')} />
     <View style={styles.content}>
       <View style={[styles.icon, { backgroundColor: colors.primary }]}><MaterialCommunityIcons name="email-check-outline" size={34} color={colors.onPrimary} /></View>
       <Text style={[styles.title, { color: colors.text }]}>Verify your email</Text>
@@ -65,8 +67,8 @@ export default function VerifyEmailScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center' },
-  content: { alignItems: 'center' },
+  container: { flex: 1 },
+  content: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   icon: { width: 68, height: 68, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginBottom: 22 },
   title: { fontSize: 22, fontWeight: '600', marginBottom: 8 },
   copy: { fontSize: 14, textAlign: 'center' },

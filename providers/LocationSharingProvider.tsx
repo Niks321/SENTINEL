@@ -48,9 +48,13 @@ export function LocationSharingProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user || !enabled || !ready || !key) return;
     let active = true;
+    let lastPoint: { latitude: number; longitude: number; accuracy: number | null } | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
     let stateSubscription: ReturnType<typeof AppState.addEventListener> | null = null;
 
     const stop = () => {
+      if (heartbeat) clearInterval(heartbeat);
+      heartbeat = null;
       subscription.current?.remove();
       subscription.current = null;
       enabledUser.current = null;
@@ -63,12 +67,17 @@ export function LocationSharingProvider({ children }: { children: ReactNode }) {
       try {
         const first = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         if (!active || AppState.currentState !== 'active') return;
-        await publishLiveLocation(user.uid, { ...first.coords, accuracy: first.coords.accuracy });
+        lastPoint = { latitude: first.coords.latitude, longitude: first.coords.longitude, accuracy: first.coords.accuracy };
+        await publishLiveLocation(user.uid, lastPoint);
         const watch = await Location.watchPositionAsync({ accuracy: Location.Accuracy.Balanced, timeInterval: 10000, distanceInterval: 25 }, point => {
-          void publishLiveLocation(user.uid, { ...point.coords, accuracy: point.coords.accuracy }).catch(() => undefined);
+          lastPoint = { latitude: point.coords.latitude, longitude: point.coords.longitude, accuracy: point.coords.accuracy };
+          void publishLiveLocation(user.uid, lastPoint).catch(() => undefined);
         });
         if (!active) { watch.remove(); return; }
         subscription.current = watch;
+        heartbeat = setInterval(() => {
+          if (active && lastPoint && AppState.currentState === 'active') void publishLiveLocation(user.uid, lastPoint).catch(() => undefined);
+        }, 45_000);
         enabledUser.current = user.uid;
       } catch { /* Keep sharing enabled; the profile shows that sharing needs permission or GPS. */ }
     };

@@ -6,33 +6,33 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { isResponderEmail } from '../lib/portalAccess';
 import { isRealtimeDatabaseConfigured, realtimeDb } from '../lib/firebase';
 import { deviceAlertAuth, deviceAlertDatabase } from '../lib/deviceAlertSession';
 import { prepareAlertNotifications } from '../lib/notifications';
-import { isEvacuationRouteTrigger } from '../lib/responderService';
+import { isAllClearBroadcast, isEvacuationRouteTrigger } from '../lib/responderService';
 import type { SafetyBroadcast, WarningLevel } from '../lib/responderService';
 import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../theme';
 
-type CitizenAlert = { id: string; title: string; message: string; category: string; kind: 'broadcast'; warningLevel?: WarningLevel; routeTrigger?: boolean };
+type CitizenAlert = { id: string; title: string; message: string; category: string; kind: 'broadcast'; warningLevel?: WarningLevel; routeTrigger?: boolean; allClear?: boolean };
 const warningColors: Record<WarningLevel, string> = { yellow: '#B88900', orange: '#D96712', red: '#D32F2F' };
 let guestSignInWarningShown = false;
 
 function reportBroadcastListenerError(error: Error) {
   const details = error.message.toLowerCase().includes('permission_denied')
-    ? 'The connected Realtime Database is denying public reads from /broadcasts. Deploy database.rules.json to the same Firebase project/database configured in the app, then restart Expo.'
+    ? 'The connected Realtime Database is denying public reads from /latestBroadcast. Deploy database.rules.json to the same Firebase project/database configured in the app, then restart Expo.'
     : error.message;
   console.warn('Could not listen for SENTINEL safety alerts.', details);
 }
 
 export function CitizenPushRegistration() {
-  const { user } = useAuth();
+  const { user, loading: authLoading, responderAuthorized } = useAuth();
   const { colors } = useTheme();
   const player = useAudioPlayer(require('../assets/sounds/amber_alert.mp3'));
   const [alertQueue, setAlertQueue] = useState<CitizenAlert[]>([]);
   const alert = alertQueue[0] ?? null;
   const seenBroadcasts = useRef<Set<string> | null>(null);
+  const broadcastFeedInitialized = useRef(false);
   const seenAlertIds = useRef<Set<string>>(new Set());
   const soundGeneration = useRef(0);
   const soundActive = useRef(false);
@@ -80,7 +80,7 @@ export function CitizenPushRegistration() {
   };
 
   useEffect(() => {
-    if (user && isResponderEmail(user.email ?? '')) return;
+    if (authLoading || responderAuthorized) return;
     if (!realtimeDb) return;
     let active = true;
     let responseSub: { remove: () => void } | null = null;
@@ -91,30 +91,30 @@ export function CitizenPushRegistration() {
     const listenForBroadcasts = () => {
       if (stopBroadcast || !realtimeDb) return;
       try {
-        stopBroadcast = onValue(ref(realtimeDb, 'broadcasts'), snapshot => {
+        stopBroadcast = onValue(ref(realtimeDb, 'latestBroadcast'), snapshot => {
           if (!active) return;
-          const broadcasts = (snapshot.val() ?? {}) as Record<string, Omit<SafetyBroadcast, 'id'>>;
-          if (!seenBroadcasts.current) {
-            seenBroadcasts.current = new Set(Object.keys(broadcasts));
-            Object.keys(broadcasts).forEach(id => seenAlertIds.current.add(`broadcast:${id}`));
+          const item = snapshot.val() as (Omit<SafetyBroadcast, 'id'> & { id?: string }) | null;
+          if (!seenBroadcasts.current) seenBroadcasts.current = new Set();
+          if (!broadcastFeedInitialized.current) {
+            broadcastFeedInitialized.current = true;
+            if (item?.id) {
+              seenBroadcasts.current.add(item.id);
+              seenAlertIds.current.add(`broadcast:${item.id}`);
+            }
             return;
           }
-
-          const unseen = Object.entries(broadcasts)
-            .filter(([id, item]) => !seenBroadcasts.current?.has(id) && typeof item.message === 'string' && item.message.length > 0)
-            .map(([id, item]) => ({ ...item, id }))
-            .sort((a, b) => a.createdAt - b.createdAt);
-          unseen.forEach(item => {
-            seenBroadcasts.current?.add(item.id);
-            enqueueAlert({
-              id: `broadcast:${item.id}`,
-              title: item.title || 'SENTINEL safety alert',
-              message: item.message,
-              category: item.category || 'Warning',
-              kind: 'broadcast',
-              warningLevel: item.warningLevel,
-              routeTrigger: isEvacuationRouteTrigger(item),
-            });
+          if (!item?.id || typeof item.message !== 'string' || !item.message.length) return;
+          if (seenBroadcasts.current.has(item.id)) return;
+          seenBroadcasts.current.add(item.id);
+          enqueueAlert({
+            id: `broadcast:${item.id}`,
+            title: item.title || 'SENTINEL safety alert',
+            message: item.message,
+            category: item.category || 'Warning',
+            kind: 'broadcast',
+            warningLevel: item.warningLevel,
+            routeTrigger: isEvacuationRouteTrigger({ ...item, category: item.category || '' }),
+            allClear: isAllClearBroadcast({ category: item.category || '' }),
           });
         }, reportBroadcastListenerError);
       } catch (error) {
@@ -213,17 +213,17 @@ export function CitizenPushRegistration() {
       responseSub?.remove();
       stopAuth();
     };
-  }, [user, player, enqueueAlert]);
+  }, [user, authLoading, responderAuthorized, player, enqueueAlert]);
 
-  const alertColor = alert?.warningLevel ? warningColors[alert.warningLevel] : colors.danger;
+  const alertColor = alert?.allClear ? colors.success : alert?.warningLevel ? warningColors[alert.warningLevel] : colors.danger;
   return <Modal visible={Boolean(alert)} transparent animationType="fade" statusBarTranslucent onRequestClose={dismissAlert}>
     <View style={styles.backdrop} onTouchStart={stopAlertSound}>
       <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <View style={[styles.alertIcon, { backgroundColor: `${alertColor}20` }]}><MaterialCommunityIcons name="alarm-light" size={26} color={alertColor} /></View>
-        <Text style={[styles.eyebrow, { color: alertColor }]}>{alert?.routeTrigger ? 'EVACUATION ROUTE REQUEST · ' : alert?.warningLevel ? `${alert.warningLevel.toUpperCase()} WARNING · ` : ''}{alert?.category.toUpperCase()} · SENTINEL ALERT</Text>
+        <View style={[styles.alertIcon, { backgroundColor: `${alertColor}20` }]}><MaterialCommunityIcons name={alert?.allClear ? 'check-decagram-outline' : 'alarm-light'} size={26} color={alertColor} /></View>
+        <Text style={[styles.eyebrow, { color: alertColor }]}>{alert?.allClear ? 'ALL CLEAR · ' : alert?.routeTrigger ? 'EVACUATION ROUTE REQUEST · ' : alert?.warningLevel ? `${alert.warningLevel.toUpperCase()} WARNING · ` : ''}{alert?.category.toUpperCase()} · SENTINEL NOTICE</Text>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{alert?.title}</Text>
         <Text style={[styles.message, { color: colors.text }]}>{alert?.message}</Text>
-        {(alert?.routeTrigger || alert?.warningLevel === 'red') && <Pressable accessibilityRole="button" onPress={() => { const id = alert?.id.replace('broadcast:', '') ?? String(Date.now()); dismissAlert(); router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: id } }); }} style={[styles.dismiss, styles.openMap, { borderColor: alertColor }]}><MaterialCommunityIcons name="map-marker-path" size={18} color={alertColor} /><Text style={[styles.dismissText, { color: alertColor }]}>Open evacuation map</Text></Pressable>}
+        {!alert?.allClear && (alert?.routeTrigger || alert?.warningLevel === 'red') && <Pressable accessibilityRole="button" onPress={() => { const id = alert?.id.replace('broadcast:', '') ?? String(Date.now()); dismissAlert(); router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: id } }); }} style={[styles.dismiss, styles.openMap, { borderColor: alertColor }]}><MaterialCommunityIcons name="map-marker-path" size={18} color={alertColor} /><Text style={[styles.dismissText, { color: alertColor }]}>Open evacuation map</Text></Pressable>}
         <Pressable accessibilityRole="button" onPress={dismissAlert} style={[styles.dismiss, { backgroundColor: alertColor }]}><Text style={styles.dismissText}>{alert?.routeTrigger || alert?.warningLevel === 'red' ? 'Dismiss alert' : 'I understand'}</Text></Pressable>
       </View>
     </View>

@@ -14,10 +14,11 @@ type Props = {
   disabled?: boolean;
   loading?: boolean;
   hint?: string;
+  error?: string;
   searchable?: boolean;
 };
 
-export function SelectField({ label, placeholder, value, options, onSelect, disabled, loading, hint, searchable = false }: Props) {
+export function SelectField({ label, placeholder, value, options, onSelect, disabled, loading, hint, error, searchable = false }: Props) {
   const { colors, spacing, radius, typography } = useTheme();
   const [visible, setVisible] = useState(false);
   const [query, setQuery] = useState('');
@@ -39,11 +40,12 @@ export function SelectField({ label, placeholder, value, options, onSelect, disa
       accessibilityState={{ disabled: !!disabled, expanded: visible }}
       disabled={disabled}
       onPress={() => setVisible(true)}
-      style={({ pressed }) => [styles.trigger, { borderColor: colors.border, backgroundColor: colors.surface, borderRadius: radius.button, opacity: disabled ? 0.55 : pressed ? 0.8 : 1 }]}
+      style={({ pressed }) => [styles.trigger, { borderColor: error ? colors.danger : colors.border, backgroundColor: colors.surface, borderRadius: radius.button, opacity: disabled ? 0.55 : pressed ? 0.8 : 1 }]}
     >
       <Text numberOfLines={1} style={[styles.value, { color: selected ? colors.text : colors.muted, fontSize: typography.body }]}>{selected?.label ?? placeholder}</Text>
       {loading ? <ActivityIndicator size="small" color={colors.primary} /> : <MaterialCommunityIcons name="chevron-down" size={22} color={colors.muted} />}
     </Pressable>
+    {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger, fontSize: typography.caption }]}>{error}</Text> : null}
     {hint ? <Text style={[styles.hint, { color: colors.muted, fontSize: typography.caption }]}>{hint}</Text> : null}
 
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
@@ -90,6 +92,7 @@ const styles = StyleSheet.create({
   trigger: { minHeight: 50, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, gap: 10 },
   value: { flex: 1 },
   hint: { lineHeight: 17, marginTop: 5 },
+  error: { lineHeight: 17, marginTop: 4 },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.38)' },
   sheet: { height: '72%', maxHeight: '82%', borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingBottom: 12 },
   sheetHeader: { minHeight: 58, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: StyleSheet.hairlineWidth },

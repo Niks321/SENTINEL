@@ -5,7 +5,7 @@ import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../theme';
 
 export default function Index() {
-  const { user, loading } = useAuth();
+  const { user, loading, responderAuthorized } = useAuth();
   const { colors } = useTheme();
 
   if (loading) {
@@ -15,5 +15,5 @@ export default function Index() {
   }
 
   if (!user) return <Redirect href="/(auth)/login" />;
-  return <Redirect href={resolvePortalRole(user) === 'responder' ? '/(responder)' : '/(tabs)'} />;
+  return <Redirect href={resolvePortalRole(responderAuthorized) === 'responder' ? '/(responder)' : '/(tabs)'} />;
 }

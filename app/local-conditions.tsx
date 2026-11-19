@@ -2,6 +2,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { BackButton } from '../components/BackButton';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { WeatherAndHazards } from '../components/WeatherAndHazards';
 import { ScrollHint, useScrollHint } from '../components/ScrollHint';
@@ -15,7 +16,7 @@ export default function LocalConditionsScreen() {
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
     <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.base, paddingTop: spacing.md, paddingBottom: 48 }} onLayout={scrollHint.onLayout} onContentSizeChange={scrollHint.onContentSizeChange} onScroll={scrollHint.onScroll} scrollEventThrottle={scrollHint.scrollEventThrottle}>
-      <Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={colors.primary} /><Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>Back to dashboard</Text></Pressable>
+      <BackButton label="Dashboard" />
       <ScreenHeader title="Weather monitor" subtitle={placeName ? `Current conditions near ${placeName}` : 'Local forecast and hazard updates'} />
       <View style={[styles.location, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <MaterialCommunityIcons name={state === 'active' ? 'map-marker-check-outline' : 'map-marker-outline'} size={20} color={colors.primary} />
@@ -31,7 +32,6 @@ export default function LocalConditionsScreen() {
 }
 
 const styles = StyleSheet.create({
-  back: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 7 },
   location: { minHeight: 68, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, marginBottom: 12 },
   locationTitle: { fontSize: 13, fontWeight: '700' }, retry: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   mapButton: { minHeight: 54, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 14, marginTop: 14 }, mapButtonText: { color: '#FFFFFF', flex: 1, fontSize: 13, fontWeight: '700' },

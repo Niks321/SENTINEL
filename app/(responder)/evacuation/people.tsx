@@ -1,2 +1,2 @@
-import EvacuationPlanningScreen from '../../../components/EvacuationPlanningScreen';
-export default function EvacuationRoute() { return <EvacuationPlanningScreen section="people" />; }
+import EvacuationPeopleScreen from '../../../components/EvacuationPeopleScreen';
+export default function EvacuationPeopleRoute() { return <EvacuationPeopleScreen />; }

@@ -1,2 +1,2 @@
-import ResponderCommunicationScreen from '../../../components/ResponderCommunicationScreen';
-export default function CommunicationRoute() { return <ResponderCommunicationScreen mode="broadcast" />; }
+import ResponderBroadcastScreen from '../../../components/ResponderBroadcastScreen';
+export default function BroadcastsRoute() { return <ResponderBroadcastScreen />; }

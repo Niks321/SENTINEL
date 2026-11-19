@@ -50,7 +50,7 @@ function getDisplayAddress(profile: CitizenProfile | null) {
 export default function ProfileScreen() {
   const { colors, spacing } = useTheme();
   const scrollHint = useScrollHint();
-  const { user } = useAuth();
+  const { user, emailVerified } = useAuth();
   const locationSharing = useLocationSharing();
   const [profile, setProfile] = useState<CitizenProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,17 +82,23 @@ export default function ProfileScreen() {
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}><ScrollView contentContainerStyle={{ padding: spacing.base, paddingBottom: 48 }} onLayout={scrollHint.onLayout} onContentSizeChange={scrollHint.onContentSizeChange} onScroll={scrollHint.onScroll} scrollEventThrottle={scrollHint.scrollEventThrottle}>
     <ScreenHeader title="Citizen profile" subtitle="Personal and emergency assistance details" />
-    <Card style={styles.identityCard}>
+    <Card style={[styles.identityCard, { backgroundColor: colors.navy, borderColor: colors.navy }]}>
       <View style={styles.identityHeader}>
-        <View style={[styles.identityAvatar, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="account-outline" size={27} color={colors.primary} /></View>
+        <View style={[styles.identityAvatar, { backgroundColor: '#FFFFFF1C' }]}><MaterialCommunityIcons name="account-outline" size={27} color="#FFFFFF" /></View>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.accountLabel, { color: colors.muted }]}>REGISTERED CITIZEN</Text>
-          <Text style={[styles.name, { color: colors.text }]}>{profile?.fullName ?? user?.displayName ?? 'Citizen account'}</Text>
-          <Text style={[styles.email, { color: colors.muted }]}>{profile?.email ?? user?.email ?? ''}</Text>
+          <Text style={[styles.accountLabel, { color: '#C4D8D2' }]}>REGISTERED CITIZEN</Text>
+          <Text style={[styles.name, { color: '#FFFFFF' }]}>{profile?.fullName ?? user?.displayName ?? 'Citizen account'}</Text>
+          <Text style={[styles.email, { color: '#C4D8D2' }]}>{profile?.email ?? user?.email ?? ''}</Text>
         </View>
-        <MaterialCommunityIcons name="check-decagram-outline" size={21} color={colors.success} />
+        <MaterialCommunityIcons name="check-decagram" size={22} color={colors.secondary} />
       </View>
     </Card>
+
+    {!emailVerified && <Card style={{ marginTop: 14, borderColor: colors.primary, borderWidth: 1 }}>
+      <Text style={[styles.sharingTitle, { color: colors.text }]}>Verify your email address</Text>
+      <Text style={[styles.sharingCopy, { color: colors.muted, marginTop: 5 }]}>Verification protects responder access for this account. We’ll send a verification link to your email.</Text>
+      <Button title="Verify email" variant="outline" onPress={() => router.push('/(auth)/verify-email')} style={{ marginTop: 12 }} icon={<MaterialCommunityIcons name="email-check-outline" size={18} color={colors.primary} />} />
+    </Card>}
 
     <SectionTitle title="Contact information" />
     <Card style={styles.detailsCard}>
@@ -123,7 +129,7 @@ export default function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  identityCard: { padding: 0 }, identityHeader: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 13 }, identityAvatar: { width: 52, height: 52, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, accountLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 4 }, name: { fontSize: 17, fontWeight: '700' }, email: { fontSize: 13, marginTop: 4 }, detailsCard: { paddingVertical: 5 }, detailRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 11 }, detailIcon: { width: 34, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, detailLabel: { fontSize: 12, fontWeight: '600' }, detailValue: { fontSize: 14, lineHeight: 20, fontWeight: '500', marginTop: 3 }, separator: { height: StyleSheet.hairlineWidth, marginHorizontal: 0 },
+  identityCard: { padding: 0, borderRadius: 23 }, identityHeader: { minHeight: 112, padding: 20, flexDirection: 'row', alignItems: 'center', gap: 14 }, identityAvatar: { width: 58, height: 58, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }, accountLabel: { fontSize: 9, fontWeight: '800', letterSpacing: 1, marginBottom: 5 }, name: { fontSize: 18, fontWeight: '800' }, email: { fontSize: 12, marginTop: 5 }, detailsCard: { paddingVertical: 5 }, detailRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 11 }, detailIcon: { width: 34, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }, detailLabel: { fontSize: 12, fontWeight: '600' }, detailValue: { fontSize: 14, lineHeight: 20, fontWeight: '500', marginTop: 3 }, separator: { height: StyleSheet.hairlineWidth, marginHorizontal: 0 },
   sharingCard: { flexDirection: 'row', alignItems: 'center', gap: 10 }, sharingTitle: { fontSize: 13, fontWeight: '700' }, sharingCopy: { fontSize: 11, lineHeight: 16, marginTop: 4 },
   assistanceCaption: { fontSize: 13, lineHeight: 19 }, needsList: { marginTop: 10 }, needRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 8 }, needText: { flex: 1, fontSize: 14, lineHeight: 20 }, none: { fontSize: 13, marginTop: 12 }, privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, borderTopWidth: 1, marginTop: 14, paddingTop: 12 }, privacyText: { flex: 1, fontSize: 12, lineHeight: 18 },
 });

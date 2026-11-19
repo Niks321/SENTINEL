@@ -5,7 +5,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapCanvas from './MapCanvas';
 import { useDeviceLocation } from '../hooks/useDeviceLocation';
-import { isEvacuationRouteTrigger, subscribeActiveWarning, subscribeMapFeatures, subscribeSafetyBroadcasts, type ActiveWarning, type MapFeature, type SafetyBroadcast } from '../lib/responderService';
+import { isEvacuationRouteTrigger, subscribeActiveWarning, subscribeLatestBroadcast, subscribeMapFeatures, type ActiveWarning, type MapFeature, type SafetyBroadcast } from '../lib/responderService';
 import { findRoadEvacuationRoute, formatDistance, formatDuration } from '../lib/evacuationPlanner';
 import { getMapWeatherErrorMessage, toggleMapWeatherLayer, type ForecastModel, type MapBaseLayer, type MapOverlay, type MapWeatherLayer } from '../lib/mapTypes';
 import { MapLegend } from './MapLegend';
@@ -43,13 +43,13 @@ export default function MapScreen() {
 
   useEffect(() => {
     let initialLoad = true;
-    const seen = new Set<string>();
-    try { return subscribeSafetyBroadcasts(items => {
-      setAlerts(items);
-      if (initialLoad) { items.forEach(item => seen.add(item.id)); initialLoad = false; return; }
-      const trigger = items.find(item => !seen.has(item.id) && isEvacuationRouteTrigger(item));
-      items.forEach(item => seen.add(item.id));
-      if (trigger) setRouteTriggerId(trigger.id);
+    let seenId = '';
+    try { return subscribeLatestBroadcast(item => {
+      setAlerts(item ? [item] : []);
+      if (initialLoad) { seenId = item?.id ?? ''; initialLoad = false; return; }
+      const recentEnoughToRoute = Boolean(item && Number.isFinite(item.createdAt) && Date.now() - item.createdAt <= 5 * 60 * 1000 && item.createdAt <= Date.now() + 60_000);
+      if (item && item.id !== seenId && recentEnoughToRoute && isEvacuationRouteTrigger(item)) setRouteTriggerId(item.id);
+      seenId = item?.id ?? '';
     }, () => undefined); }
     catch { return undefined; }
   }, []);
@@ -102,20 +102,20 @@ export default function MapScreen() {
   };
   const retryWeatherLayers = () => { const active = weatherLayers; setMapError(''); setWeatherLayers([]); setTimeout(() => setWeatherLayers(active), 80); };
 
-  return <SafeAreaView style={[styles.screen, { backgroundColor: '#162532' }]} edges={['top']}>
+  return <SafeAreaView style={[styles.screen, { backgroundColor: '#16324F' }]} edges={['top']}>
     <View style={StyleSheet.absoluteFill}>
       <MapCanvas location={location} isFocused={isFocused} overlays={overlays} baseLayer={baseLayer} weatherLayers={weatherLayers} forecastHour={forecastHour} forecastModel={forecastModel} onWeatherLayerError={layer => setMapError(getMapWeatherErrorMessage(layer))} onSatelliteLayerError={() => setMapError('Satellite imagery could not load. Retry the layer or check your connection.')} />
     </View>
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-      <View style={[styles.brandBar, { backgroundColor: '#182B2AEF', borderColor: '#FFFFFF25' }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Return to citizen dashboard" onPress={() => router.replace('/(tabs)')} style={styles.brandMark}><MaterialCommunityIcons name="shield-check" size={20} color="#B9E8D2" /></Pressable>
+      <View style={[styles.brandBar, { backgroundColor: '#16324FF2', borderColor: '#FFFFFF35' }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Return to citizen dashboard" onPress={() => router.replace('/(tabs)')} style={styles.brandMark}><MaterialCommunityIcons name="shield-check" size={20} color="#FF6B35" /></Pressable>
         <View style={styles.headingCopy}><Text style={styles.kicker}>SENTINEL · COMMUNITY MAP</Text><Text numberOfLines={1} style={styles.place}>{placeName || 'Philippines'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="Open weather and hazards" onPress={() => router.push('/(tabs)/weather')} style={styles.headerAction}><MaterialCommunityIcons name="weather-partly-rainy" size={21} color="#FFFFFF" /></Pressable>
       </View>
 
       <View pointerEvents="box-none" style={[styles.leftDock, wide && styles.leftDockWide]}>
-        {(showLayers || showLegend) ? <View style={[styles.layerPanel, { backgroundColor: '#182B2AEF', borderColor: '#FFFFFF25', width: wide ? 272 : Math.min(300, width - 24) }]}>
-          <View style={styles.panelHeading}><View style={styles.panelTabs}><Pressable accessibilityRole="button" accessibilityState={{ selected: showLayers }} onPress={() => { setShowLayers(true); setShowLegend(false); }} style={[styles.panelTab, showLayers && styles.panelTabSelected]}><MaterialCommunityIcons name="layers-outline" size={15} color="#FFFFFF" /><Text style={styles.layersButtonText}>Layers</Text></Pressable><Pressable accessibilityRole="button" accessibilityState={{ selected: showLegend }} onPress={() => { setShowLegend(true); setShowLayers(false); }} style={[styles.panelTab, showLegend && styles.panelTabSelected]}><MaterialCommunityIcons name="map-legend" size={15} color="#FFFFFF" /><Text style={styles.layersButtonText}>Legend</Text></Pressable></View><Pressable accessibilityRole="button" accessibilityLabel="Hide map tools" onPress={() => { setShowLayers(false); setShowLegend(false); }} style={styles.iconButton}><MaterialCommunityIcons name="chevron-up" size={20} color="#EAF0F3" /></Pressable></View>
+        {(showLayers || showLegend) ? <View style={[styles.layerPanel, { backgroundColor: '#16324FF2', borderColor: '#FFFFFF35', width: wide ? 272 : Math.min(300, width - 24) }]}>
+          <View style={styles.panelHeading}><View style={styles.panelTabs}><Pressable accessibilityRole="button" accessibilityState={{ selected: showLayers }} onPress={() => { setShowLayers(true); setShowLegend(false); }} style={[styles.panelTab, showLayers && styles.panelTabSelected]}><MaterialCommunityIcons name="layers-outline" size={15} color={showLayers ? '#16324F' : '#FFFFFF'} /><Text style={[styles.layersButtonText, showLayers && styles.panelTabTextSelected]}>Layers</Text></Pressable><Pressable accessibilityRole="button" accessibilityState={{ selected: showLegend }} onPress={() => { setShowLegend(true); setShowLayers(false); }} style={[styles.panelTab, showLegend && styles.panelTabSelected]}><MaterialCommunityIcons name="map-legend" size={15} color={showLegend ? '#16324F' : '#FFFFFF'} /><Text style={[styles.layersButtonText, showLegend && styles.panelTabTextSelected]}>Legend</Text></Pressable></View><Pressable accessibilityRole="button" accessibilityLabel="Hide map tools" onPress={() => { setShowLayers(false); setShowLegend(false); }} style={styles.iconButton}><MaterialCommunityIcons name="chevron-up" size={20} color="#EAF0F3" /></Pressable></View>
           {showLayers ? <><ScrollView style={styles.layerScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}><MapLayerControls baseLayer={baseLayer} weatherLayers={weatherLayers} satelliteAvailable={Boolean(MAPTILER_API_KEY)} onBaseLayerChange={setBaseLayer} onWeatherLayerToggle={toggleWeatherLayer} /></ScrollView>{mapError ? <View style={styles.errorRow}><Text accessibilityRole="alert" style={[styles.error, { flex: 1 }]}>{mapError}</Text><Pressable accessibilityRole="button" onPress={retryWeatherLayers} style={styles.retryButton}><Text style={styles.retryText}>Retry</Text></Pressable></View> : null}</> : <ScrollView style={styles.legendScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}><MapLegend audience="citizen" compact weatherLayers={weatherLayers} /></ScrollView>}
         </View> : <View style={styles.toolToggles}><Pressable accessibilityRole="button" accessibilityLabel="Show map layers" onPress={() => { setShowLayers(true); setShowLegend(false); }} style={styles.layersButton}><MaterialCommunityIcons name="layers-outline" size={19} color="#FFFFFF" /><Text style={styles.layersButtonText}>Layers{weatherLayers.length ? ` · ${weatherLayers.length}` : ''}</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Show map legend" onPress={() => { setShowLegend(true); setShowLayers(false); }} style={styles.layersButton}><MaterialCommunityIcons name="map-legend" size={17} color="#FFFFFF" /><Text style={styles.layersButtonText}>Legend</Text></Pressable></View>}
       </View>
@@ -128,7 +128,7 @@ export default function MapScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, overflow: 'hidden' },
-  brandBar: { position: 'absolute', top: 8, left: 12, right: 12, maxWidth: 530, alignSelf: 'center', minHeight: 58, borderRadius: 13, borderWidth: 1, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9, elevation: 8 },
+  brandBar: { position: 'absolute', top: 8, left: 12, right: 12, maxWidth: 530, alignSelf: 'center', minHeight: 58, borderRadius: 16, borderWidth: 1, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 9, elevation: 8 },
   brandMark: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF17' },
   headingCopy: { flex: 1, gap: 2 }, kicker: { color: '#BDCCCE', fontSize: 9, fontWeight: '800', letterSpacing: 1 }, place: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   headerAction: { width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF17' },
@@ -136,11 +136,11 @@ const styles = StyleSheet.create({
   layerPanel: { borderWidth: 1, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 8, elevation: 9, maxHeight: '100%' },
   layerScroll: { flexShrink: 1 },
   panelHeading: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, panelTitle: { color: '#BBC8CC', fontSize: 10, fontWeight: '900', letterSpacing: 1 },
-  panelTabs: { flexDirection: 'row', gap: 5 }, panelTab: { minHeight: 32, borderRadius: 8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#FFFFFF12' }, panelTabSelected: { backgroundColor: '#5B7777' }, toolToggles: { flexDirection: 'row', gap: 7 },
+  panelTabs: { flexDirection: 'row', gap: 5 }, panelTab: { minHeight: 32, borderRadius: 8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#FFFFFF12' }, panelTabSelected: { backgroundColor: '#FF6B35' }, panelTabTextSelected: { color: '#16324F' }, toolToggles: { flexDirection: 'row', gap: 7 },
   iconButton: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  layersButton: { minHeight: 44, borderRadius: 11, backgroundColor: '#182B2AF2', borderColor: '#FFFFFF25', borderWidth: 1, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 7, elevation: 8 }, layersButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 6 }, error: { color: '#FFD3C8', fontSize: 11, lineHeight: 16, paddingHorizontal: 3, paddingBottom: 4 }, retryButton: { minHeight: 34, borderRadius: 7, backgroundColor: '#3F6580', paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, retryText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
+  layersButton: { minHeight: 44, borderRadius: 11, backgroundColor: '#16324FF2', borderColor: '#FFFFFF35', borderWidth: 1, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 7, elevation: 8 }, layersButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 6 }, error: { color: '#FFD3C8', fontSize: 11, lineHeight: 16, paddingHorizontal: 3, paddingBottom: 4 }, retryButton: { minHeight: 34, borderRadius: 7, backgroundColor: '#FF6B35', paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, retryText: { color: '#16324F', fontSize: 10, fontWeight: '800' },
   legendScroll: { flexShrink: 1, maxHeight: 250 },
-  featureBadge: { position: 'absolute', right: 12, bottom: 12, borderRadius: 8, backgroundColor: '#162532D9', paddingHorizontal: 9, minHeight: 31, flexDirection: 'row', alignItems: 'center', gap: 5 }, hintText: { color: '#FFFFFF', fontSize: 10, fontWeight: '600' },
+  featureBadge: { position: 'absolute', right: 12, bottom: 12, borderRadius: 8, backgroundColor: '#16324FD9', paddingHorizontal: 9, minHeight: 31, flexDirection: 'row', alignItems: 'center', gap: 5 }, hintText: { color: '#FFFFFF', fontSize: 10, fontWeight: '600' },
   evacuationCard: { position: 'absolute', left: 12, right: 12, bottom: 72, maxWidth: 540, alignSelf: 'center', borderWidth: 1, borderRadius: 12, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 10, elevation: 12 }, evacuationTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' }, evacuationMessage: { color: '#FFE9E9', fontSize: 10, lineHeight: 14, marginTop: 3 }, evacuationStatus: { color: '#FFFFFF', fontSize: 9, lineHeight: 13, marginTop: 4 }, evacuationButton: { minHeight: 40, borderRadius: 9, backgroundColor: '#FFFFFF', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 }, evacuationButtonText: { color: '#711F27', fontSize: 10, fontWeight: '800' },
 });

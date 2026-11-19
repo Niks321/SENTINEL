@@ -23,6 +23,9 @@ class IncidentNotFound(Exception):
 class FirebaseDataSource:
     """Read existing Firebase records; this adapter never writes incident data."""
 
+    DUPLICATE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
+    MAX_CONTEXT_RECORDS = 500
+
     def __init__(self) -> None:
         if not os.environ.get("SENTINEL_FIREBASE_DATABASE_URL"):
             raise RuntimeError("SENTINEL_FIREBASE_DATABASE_URL is required for Realtime Database access.")
@@ -37,6 +40,12 @@ class FirebaseDataSource:
 
     def _rtdb(self, path: str) -> Any:
         return self.rtdb.reference(path, app=self.app).get()
+
+    def _recent_rtdb(self, path: str, child: str, *, recent_only: bool = True) -> Any:
+        query = self.rtdb.reference(path, app=self.app).order_by_child(child)
+        if recent_only:
+            query = query.start_at(int(datetime.now(timezone.utc).timestamp() * 1000) - self.DUPLICATE_WINDOW_MS)
+        return query.limit_to_last(self.MAX_CONTEXT_RECORDS).get()
 
     def _incident(self, source: str, incident_id: str, citizen_uid: str | None) -> tuple[dict[str, Any], str | None]:
         if source == "distress":
@@ -84,14 +93,14 @@ class FirebaseDataSource:
         except Exception as error:
             context["sources"].append({"name": "active warning", "status": "unavailable", "note": type(error).__name__})
         try:
-            features = self._rtdb("mapFeatures") or {}
+            features = self._recent_rtdb("mapFeatures", "updatedAt", recent_only=False) or {}
             context["map_features"] = list(features.values()) if isinstance(features, dict) else []
             context["sources"].append({"name": "map features", "status": "available", "note": f"{len(context['map_features'])} responder-marked features; not field-verified by this API."})
         except Exception as error:
             context["sources"].append({"name": "map features", "status": "unavailable", "note": type(error).__name__})
         try:
-            reports = self._rtdb("responseReports") or {}
-            signals = self._rtdb("distressSignals") or {}
+            reports = self._recent_rtdb("responseReports", "createdAt") or {}
+            signals = self._recent_rtdb("distressSignals", "createdAt") or {}
             nearby = []
             for kind, collection in (("report", reports), ("distress", signals)):
                 if isinstance(collection, dict):

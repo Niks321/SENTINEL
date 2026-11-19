@@ -156,28 +156,31 @@ export async function findRoadEvacuationRoute(person: EvacuationPerson, features
     .sort((a, b) => distanceMeters(person, a) - distanceMeters(person, b)).slice(0, 8);
   if (!shelters.length) return null;
   let routingServiceResponded = false;
+  const candidates: RoadEvacuationRoute[] = [];
 
-  const results = await Promise.all(shelters.map(async shelter => {
+  // Try the nearest few shelters in order. A large burst of requests for every
+  // shelter/person pair is prone to public demo-service throttling.
+  for (const shelter of shelters.slice(0, 3)) {
     const coordinates = `${person.longitude},${person.latitude};${shelter.longitude},${shelter.latitude}`;
     const url = `https://router.project-osrm.org/route/v1/driving/${coordinates}?alternatives=3&steps=true&overview=full&geometries=geojson`;
     const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) return [];
+      if (!response.ok) continue;
       routingServiceResponded = true;
       const payload = await response.json() as { code?: string; routes?: { geometry?: { coordinates?: [number, number][] }; distance?: number; duration?: number }[] };
-      if (payload.code !== 'Ok' || !payload.routes) return [];
-      return payload.routes.flatMap(route => {
+      if (payload.code !== 'Ok' || !payload.routes) continue;
+      candidates.push(...payload.routes.flatMap(route => {
         const path = route.geometry?.coordinates?.map(([longitude, latitude]) => ({ latitude, longitude })) ?? [];
         if (!routeAvoidsZones(path, zones)) return [];
         return [{ shelter, coordinates: path, distanceMeters: route.distance ?? 0, durationSeconds: route.duration ?? 0 }];
-      });
-    } catch { return []; }
+      }));
+    } catch { /* Try the next marked shelter if the routing service is intermittent. */ }
     finally { clearTimeout(timeout); }
-  }));
+  }
 
   if (!routingServiceResponded) throw new Error('The public road routing service is unavailable. Check your connection and retry.');
-  return results.flat().sort((a, b) => a.durationSeconds - b.durationSeconds || a.distanceMeters - b.distanceMeters)[0] ?? null;
+  return candidates.sort((a, b) => a.durationSeconds - b.durationSeconds || a.distanceMeters - b.distanceMeters)[0] ?? null;
 }
 
 export function formatDistance(meters?: number) {

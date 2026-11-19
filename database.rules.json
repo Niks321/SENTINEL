@@ -1,9 +1,9 @@
 {
   "rules": {
     "liveLocations": {
-      ".read": "auth != null && auth.token.email === 'admin@example.com'",
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@example.com')",
+        ".read": "auth != null && (auth.uid === $uid || (auth.token.responder === true && auth.token.email_verified === true))",
         ".write": "auth != null && auth.uid === $uid",
         ".validate": "newData.hasChildren(['latitude', 'longitude', 'updatedAt'])",
         "latitude": {
@@ -24,12 +24,13 @@
       }
     },
     "distressSignals": {
-      ".read": "auth != null && auth.token.email === 'admin@example.com'",
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+      ".indexOn": ["createdAt"],
       "$signalId": {
-          ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('userId').val() === auth.uid) || auth.token.email === 'admin@example.com')",
+          ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
           ".validate": "newData.hasChildren(['signalId', 'userId', 'name', 'email', 'latitude', 'longitude', 'accuracyMeters', 'accuracyKnown', 'radiusMeters', 'status', 'createdAt'])",
           "signalId": { ".validate": "newData.isString() && newData.val() === $signalId" },
-          "userId": { ".validate": "newData.isString() && (newData.val() === auth.uid || auth.token.email === 'admin@example.com')" },
+          "userId": { ".validate": "newData.isString() && (newData.val() === auth.uid || (auth.token.responder === true && auth.token.email_verified === true))" },
           "name": { ".validate": "newData.isString()" },
           "email": { ".validate": "newData.isString()" },
           "latitude": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
@@ -48,23 +49,23 @@
       }
     },
     "citizenSafety": {
-      ".read": "auth != null && auth.token.email === 'admin@example.com'",
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@example.com')",
-        ".write": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@example.com')",
+        ".read": "auth != null && (auth.uid === $uid || (auth.token.responder === true && auth.token.email_verified === true))",
+        ".write": "auth != null && (auth.uid === $uid || (auth.token.responder === true && auth.token.email_verified === true))",
         ".validate": "newData.hasChildren(['status', 'updatedAt'])",
         "status": { ".validate": "newData.val() === 'safe' || newData.val() === 'needs_help' || newData.val() === 'evacuated' || newData.val() === 'staying_home' || newData.val() === 'unknown'" },
         "reason": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 500)" },
         "updatedAt": { ".validate": "newData.isNumber()" },
         "updatedBy": { ".validate": "!newData.exists() || (newData.isString() && newData.val() === auth.uid)" },
-        "updatedByRole": { ".validate": "!newData.exists() || (auth.uid === $uid && newData.val() === 'citizen') || (auth.token.email === 'admin@example.com' && newData.val() === 'responder')" },
+        "updatedByRole": { ".validate": "!newData.exists() || (auth.uid === $uid && newData.val() === 'citizen') || (auth.token.responder === true && auth.token.email_verified === true && newData.val() === 'responder')" },
         "$other": { ".validate": false }
       }
     },
     "citizenDistress": {
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || auth.token.email === 'admin@example.com')",
-        ".write": "auth != null && ((auth.token.email === 'admin@example.com') || (auth.uid === $uid && newData.exists() && newData.child('status').val() === 'unassigned' && root.child('distressSignals').child(newData.child('signalId').val()).child('userId').val() === auth.uid))",
+        ".read": "auth != null && (auth.uid === $uid || (auth.token.responder === true && auth.token.email_verified === true))",
+        ".write": "auth != null && ((auth.token.responder === true && auth.token.email_verified === true) || (auth.uid === $uid && newData.exists() && newData.child('status').val() === 'unassigned' && root.child('distressSignals').child(newData.child('signalId').val()).child('userId').val() === auth.uid))",
         ".validate": "!newData.exists() || newData.hasChildren(['signalId', 'status', 'message', 'updatedAt'])",
         "signalId": { ".validate": "newData.isString()" },
         "status": { ".validate": "newData.val() === 'unassigned' || newData.val() === 'assigned' || newData.val() === 'on_the_way' || newData.val() === 'acknowledged' || newData.val() === 'resolved'" },
@@ -75,8 +76,9 @@
     },
     "mapFeatures": {
       ".read": "auth != null",
+      ".indexOn": ["updatedAt"],
       "$featureId": {
-        ".write": "auth != null && auth.token.email === 'admin@example.com'",
+        ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
         ".validate": "newData.hasChildren(['type', 'name', 'latitude', 'longitude', 'updatedAt', 'createdBy'])",
         "type": { ".validate": "newData.val() === 'danger' || newData.val() === 'evacuation' || newData.val() === 'police' || newData.val() === 'fire' || newData.val() === 'mdrrmo' || newData.val() === 'vulnerable' || newData.val() === 'route'" },
         "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120" },
@@ -95,9 +97,10 @@
       }
     },
     "responseReports": {
-      ".read": "auth != null && auth.token.email === 'admin@example.com'",
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+      ".indexOn": ["createdAt"],
       "$reportId": {
-        ".write": "auth != null && auth.token.email === 'admin@example.com'",
+        ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
         ".validate": "newData.hasChildren(['title', 'category', 'description', 'status', 'createdAt', 'createdBy'])",
         "title": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 160" },
         "category": { ".validate": "newData.isString() && newData.val().length <= 80" },
@@ -125,9 +128,9 @@
       }
     },
     "broadcasts": {
-      ".read": true,
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
       "$broadcastId": {
-        ".write": "auth != null && auth.token.email === 'admin@example.com'",
+        ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
         ".validate": "newData.hasChildren(['title', 'message', 'category', 'warningLevel', 'createdAt', 'createdBy'])",
         "title": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120" },
         "message": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 2000" },
@@ -140,9 +143,24 @@
         "$other": { ".validate": false }
       }
     },
+    "latestBroadcast": {
+      ".read": true,
+      ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+      ".validate": "newData.hasChildren(['id', 'title', 'message', 'category', 'warningLevel', 'createdAt', 'createdBy'])",
+      "id": { ".validate": "newData.isString() && newData.val().length <= 120" },
+      "title": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120" },
+      "message": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 2000" },
+      "category": { ".validate": "newData.isString() && newData.val().length <= 40" },
+      "disasterType": { ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 60)" },
+      "warningLevel": { ".validate": "newData.val() === 'yellow' || newData.val() === 'orange' || newData.val() === 'red'" },
+      "createdAt": { ".validate": "newData.isNumber()" },
+      "createdBy": { ".validate": "newData.isString()" },
+      "routeTrigger": { ".validate": "!newData.exists() || newData.isBoolean()" },
+      "$other": { ".validate": false }
+    },
     "activeWarning": {
       ".read": "auth != null",
-      ".write": "auth != null && auth.token.email === 'admin@example.com'",
+      ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
       ".validate": "newData.hasChildren(['warningLevel', 'disasterType', 'title', 'message', 'updatedBy', 'updatedAt'])",
       "warningLevel": { ".validate": "newData.val() === 'none' || newData.val() === 'yellow' || newData.val() === 'orange' || newData.val() === 'red'" },
       "disasterType": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 60" },
