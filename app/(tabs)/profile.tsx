@@ -7,7 +7,6 @@ import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { SectionTitle } from '../../components/SectionTitle';
-import { ScrollHint, useScrollHint } from '../../components/ScrollHint';
 import { getAuthErrorMessage, getCitizenProfile, logout, type CitizenProfile } from '../../lib/authService';
 import { useAuth } from '../../providers/AuthProvider';
 import { useLocationSharing } from '../../providers/LocationSharingProvider';
@@ -49,7 +48,6 @@ function getDisplayAddress(profile: CitizenProfile | null) {
 
 export default function ProfileScreen() {
   const { colors, spacing } = useTheme();
-  const scrollHint = useScrollHint();
   const { user, emailVerified } = useAuth();
   const locationSharing = useLocationSharing();
   const [profile, setProfile] = useState<CitizenProfile | null>(null);
@@ -80,7 +78,7 @@ export default function ProfileScreen() {
   const supportNeeds = profile?.supportNeeds ?? [];
   const address = getDisplayAddress(profile);
 
-  return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}><ScrollView contentContainerStyle={{ padding: spacing.base, paddingBottom: 48 }} onLayout={scrollHint.onLayout} onContentSizeChange={scrollHint.onContentSizeChange} onScroll={scrollHint.onScroll} scrollEventThrottle={scrollHint.scrollEventThrottle}>
+  return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}><ScrollView contentContainerStyle={{ padding: spacing.base, paddingBottom: 32, maxWidth: 760, width: '100%', alignSelf: 'center' }}>
     <ScreenHeader title="Citizen profile" subtitle="Personal and emergency assistance details" />
     <Card style={[styles.identityCard, { backgroundColor: colors.navy, borderColor: colors.navy }]}>
       <View style={styles.identityHeader}>
@@ -125,7 +123,7 @@ export default function ProfileScreen() {
 
     <Button title="Edit profile" variant="outline" onPress={() => router.push('/edit-profile')} style={{ marginTop: 18 }} icon={<MaterialCommunityIcons name="account-edit-outline" size={18} color={colors.primary} />} />
     <Button title={signingOut ? 'Signing out...' : 'Sign out'} variant="outline" onPress={() => void signOutUser()} loading={signingOut} style={{ marginTop: 10, borderColor: colors.danger }} icon={<MaterialCommunityIcons name="logout" size={18} color={colors.danger} />} />
-  </ScrollView><ScrollHint visible={scrollHint.visible} /></SafeAreaView>;
+  </ScrollView></SafeAreaView>;
 }
 
 const styles = StyleSheet.create({

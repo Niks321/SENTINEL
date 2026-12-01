@@ -1,11 +1,13 @@
 const { initializeApp } = require('firebase-admin/app');
 const { getDatabase, ServerValue } = require('firebase-admin/database');
+const { getFirestore } = require('firebase-admin/firestore');
 const { onValueCreated } = require('firebase-functions/v2/database');
 const { HttpsError, onCall } = require('firebase-functions/v2/https');
 
 initializeApp();
 
 const database = getDatabase();
+const firestore = getFirestore();
 const triggerConfig = {
   instance: 'sentinel-a33d7-default-rtdb',
   region: 'asia-southeast1',
@@ -59,6 +61,39 @@ async function sendPushes(users, notification, data) {
   }
 }
 
+async function sendMdrrmoSmsBroadcast(broadcast) {
+  const apiKey = process.env.SEMAPHORE_API_KEY;
+  if (!apiKey) return;
+  const senderName = process.env.SEMAPHORE_SENDER_NAME || 'SENTINEL';
+  const snapshot = await firestore.collection('users').select('phone').get();
+  const phones = [...new Set(
+    snapshot.docs
+      .map(doc => String(doc.get('phone') || '').replace(/[^+\d]/g, ''))
+      .filter(phone => phone.length >= 10),
+  )];
+  if (!phones.length) return;
+  const level = String(broadcast.warningLevel || 'warning').toUpperCase();
+  const type = broadcast.disasterType || broadcast.category || 'ALERT';
+  const text = `[SENTINEL MDRRMO · ${level} · ${type}] ${broadcast.title || ''}: ${broadcast.message || ''}`.slice(0, 320);
+
+  for (let offset = 0; offset < phones.length; offset += 100) {
+    const batch = phones.slice(offset, offset + 100);
+    const body = new URLSearchParams({
+      apikey: apiKey,
+      number: batch.join(','),
+      message: text,
+      sendername: senderName,
+    });
+    const res = await fetch('https://api.semaphore.co/api/v4/messages', {
+      method: 'POST',
+      body,
+    });
+    if (!res.ok) {
+      console.error('Semaphore SMS broadcast error', res.status);
+    }
+  }
+}
+
 exports.notifyCitizensOfBroadcast = onValueCreated(
   { ...triggerConfig, ref: '/broadcasts/{broadcastId}' },
   async (event) => {
@@ -85,6 +120,7 @@ exports.notifyCitizensOfBroadcast = onValueCreated(
       if (entries.length < 100) break;
       cursor = entries[entries.length - 1][0];
     }
+    await sendMdrrmoSmsBroadcast(broadcast).catch(err => console.error('SMS broadcast failed', err));
   },
 );
 
@@ -146,4 +182,94 @@ exports.createDistressSignal = onCall({ region: triggerConfig.region }, async (r
     },
   });
   return { signalId: requestId, accuracyMeters, accuracyKnown, radiusMeters, statusSynced: true };
+});
+
+exports.sendSmsVerificationCode = onCall({ region: triggerConfig.region }, async (request) => {
+  const phone = String(request.data?.phone || '').replace(/[^\d+]/g, '');
+  if (!/^\+639\d{9}$/.test(phone)) {
+    throw new HttpsError('invalid-argument', 'Enter a valid Philippine mobile number (+639XXXXXXXXX).');
+  }
+  const apiKey = process.env.SEMAPHORE_API_KEY;
+  if (!apiKey) {
+    throw new HttpsError('failed-precondition', 'Real SMS verification requires SEMAPHORE_API_KEY in Firebase Functions.');
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const key = phone.replace(/[^\d]/g, '');
+  await database.ref(`smsVerifications/${key}`).set({
+    code,
+    expiresAt: Date.now() + 10 * 60 * 1000,
+  });
+  const body = new URLSearchParams({
+    apikey: apiKey,
+    number: phone,
+    message: `SENTINEL verification code: ${code}. Valid for 10 minutes.`,
+    sendername: process.env.SEMAPHORE_SENDER_NAME || 'SENTINEL',
+  });
+  const res = await fetch('https://api.semaphore.co/api/v4/messages', { method: 'POST', body });
+  if (!res.ok) throw new HttpsError('unavailable', `SMS gateway returned ${res.status}.`);
+  return { sent: true };
+});
+
+exports.verifySmsVerificationCode = onCall({ region: triggerConfig.region }, async (request) => {
+  const phone = String(request.data?.phone || '').replace(/[^\d+]/g, '');
+  const code = String(request.data?.code || '').trim();
+  const key = phone.replace(/[^\d]/g, '');
+  const snap = await database.ref(`smsVerifications/${key}`).get();
+  if (!snap.exists()) return { verified: false };
+  const val = snap.val();
+  if (Date.now() > Number(val?.expiresAt || 0) || String(val?.code || '') !== code) {
+    return { verified: false };
+  }
+  await database.ref(`smsVerifications/${key}`).remove();
+  if (request.auth?.uid) {
+    await firestore.collection('users').doc(request.auth.uid).set({ phone, phoneVerified: true }, { merge: true });
+  }
+  return { verified: true };
+});
+
+exports.sendEmailVerificationCode = onCall({ region: triggerConfig.region }, async (request) => {
+  const email = String(request.data?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpsError('invalid-argument', 'Enter a valid email address.');
+  }
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!resendKey) {
+    throw new HttpsError('failed-precondition', 'Real email verification requires RESEND_API_KEY in Firebase Functions.');
+  }
+  const fromEmail = process.env.RESEND_FROM_EMAIL || 'SENTINEL <onboarding@resend.dev>';
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const key = Buffer.from(email).toString('base64url');
+  await database.ref(`emailVerifications/${key}`).set({
+    code,
+    expiresAt: Date.now() + 10 * 60 * 1000,
+  });
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${resendKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: fromEmail,
+      to: [email],
+      subject: 'SENTINEL Verification Code',
+      text: `Your SENTINEL verification code is ${code}. It expires in 10 minutes.`,
+    }),
+  });
+  if (!res.ok) throw new HttpsError('unavailable', `Email gateway returned ${res.status}.`);
+  return { sent: true };
+});
+
+exports.verifyEmailVerificationCode = onCall({ region: triggerConfig.region }, async (request) => {
+  const email = String(request.data?.email || '').trim().toLowerCase();
+  const code = String(request.data?.code || '').trim();
+  const key = Buffer.from(email).toString('base64url');
+  const snap = await database.ref(`emailVerifications/${key}`).get();
+  if (!snap.exists()) return { verified: false };
+  const val = snap.val();
+  if (Date.now() > Number(val?.expiresAt || 0) || String(val?.code || '') !== code) {
+    return { verified: false };
+  }
+  await database.ref(`emailVerifications/${key}`).remove();
+  return { verified: true };
 });

@@ -5,7 +5,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapCanvas from './MapCanvas';
 import { useDeviceLocation } from '../hooks/useDeviceLocation';
-import { isEvacuationRouteTrigger, subscribeActiveWarning, subscribeLatestBroadcast, subscribeMapFeatures, type ActiveWarning, type MapFeature, type SafetyBroadcast } from '../lib/responderService';
+import { CITIZEN_ALLOWED_MAP_TYPES, isEvacuationRouteTrigger, subscribeActiveWarning, subscribeLatestBroadcast, subscribeMapFeatures, type ActiveWarning, type MapFeature, type SafetyBroadcast } from '../lib/responderService';
 import { findRoadEvacuationRoute, formatDistance, formatDuration } from '../lib/evacuationPlanner';
 import { getMapWeatherErrorMessage, toggleMapWeatherLayer, type ForecastModel, type MapBaseLayer, type MapOverlay, type MapWeatherLayer } from '../lib/mapTypes';
 import { MapLegend } from './MapLegend';
@@ -37,7 +37,14 @@ export default function MapScreen() {
 
   useEffect(() => {
     try {
-      return subscribeMapFeatures(values => setSharedFeatures(Object.entries(values).map(([id, item]) => ({ ...item, id }))), () => setSharedFeatures([]));
+      return subscribeMapFeatures(
+        values => setSharedFeatures(
+          Object.entries(values)
+            .map(([id, item]) => ({ ...item, id }))
+            .filter(feature => CITIZEN_ALLOWED_MAP_TYPES.has(feature.type)),
+        ),
+        () => setSharedFeatures([]),
+      );
     } catch { return undefined; }
   }, []);
 

@@ -21,6 +21,7 @@ export type CitizenProfile = {
   nameExtension?: string;
   email: string;
   phone: string;
+  phoneVerified?: boolean;
   address: string;
   municipality: string;
   barangay: string;
@@ -70,6 +71,7 @@ export async function register(profile: CitizenProfile, password: string) {
     throw error;
   }
   await updateProfile(credential.user, { displayName: profile.fullName.trim() }).catch(() => undefined);
+  await sendEmailVerification(credential.user).catch(() => undefined);
   await signOut(firebaseAuth);
   return credential.user;
 }
@@ -118,6 +120,7 @@ export async function getCitizenProfile(user: User): Promise<CitizenProfile> {
     nameExtension: data.nameExtension ?? '',
     email: data.email ?? user.email ?? '',
     phone: data.phone ?? '',
+    phoneVerified: Boolean(data.phoneVerified),
     address: data.address ?? '',
     municipality: data.municipality ?? '',
     barangay: data.barangay ?? '',

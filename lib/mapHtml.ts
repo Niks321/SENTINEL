@@ -28,6 +28,16 @@ html,body,#map{height:100%;width:100%;margin:0;overflow:hidden;background:#e9eef
 .sentinel-marker b{transform:rotate(45deg);font-weight:500}
 .sentinel-point{width:27px;height:27px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#D32F2F;color:#fff;border:2px solid white;box-shadow:0 1px 5px #0005;font:bold 12px system-ui,sans-serif}
 .sentinel-marker-vulnerable span{border-radius:50%;border-color:#fff}
+.sentinel-cluster-badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;border-radius:9px;background:#FF6B35;color:#16324F;border:2px solid #fff;font:800 10px/14px system-ui,sans-serif;text-align:center;padding:0 3px;box-shadow:0 1px 4px #0005}
+.sentinel-group-popup{min-width:220px;max-width:270px;font:12px/1.4 system-ui,sans-serif;color:#16324F}
+.sentinel-group-head{font-weight:800;font-size:12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center}
+.sentinel-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.sentinel-tab{border:1px solid #cbd5e1;background:#f3f6f8;color:#16324F;border-radius:6px;padding:4px 7px;font:700 11px system-ui,sans-serif;cursor:pointer;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sentinel-tab.active{background:#16324F;color:#fff;border-color:#16324F}
+.sentinel-tab-panel{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 9px}
+.sentinel-tab-pager{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:10px;color:#60758a}
+.sentinel-tab-pager button{border:1px solid #cbd5e1;background:#fff;color:#16324F;border-radius:5px;padding:2px 7px;font:700 10px system-ui,sans-serif;cursor:pointer}
+.sentinel-tab-pager button:disabled{opacity:.4;cursor:default}
 .sentinel-radar-control{display:flex;align-items:center;gap:7px;padding:8px 10px;background:#fff;border:1px solid #cbd5e1;border-radius:9px;box-shadow:0 2px 8px #0004;font:12px system-ui,sans-serif;pointer-events:auto;touch-action:manipulation}
 .sentinel-radar-label{color:#14213D;font-size:10px;letter-spacing:.5px}
 .sentinel-radar-control button{min-width:58px;min-height:38px;border:0;border-radius:6px;padding:6px 9px;background:#1F4E9C;color:white;font-weight:700;cursor:pointer;touch-action:manipulation}
@@ -206,23 +216,71 @@ html,body,#map{height:100%;width:100%;margin:0;overflow:hidden;background:#e9eef
   window.centerSentinelOnLocation=function(){if(currentLocation)map.setView(currentLocation,13,{animate:false});};
   window.updateSentinelOverlays=function(items){
     overlayLayer.clearLayers();
+    var pointGroups={};
+    var singleAndShapeItems=[];
     (items||[]).forEach(function(item){
       if(!item||typeof item.latitude!=='number'||typeof item.longitude!=='number')return;
-      var palette={danger:item.warningLevel==='red'?'#D32F2F':item.warningLevel==='orange'?'#EF7D22':item.warningLevel==='yellow'?'#E6B422':'#2E9B63',distress:'#D32F2F',evacuation:'#1F4E9C',police:'#1769AA',pnp:'#1769AA',fire:'#D64A32',mdrrmo:'#2E7D4F',citizen:'#14213D',vulnerable:'#7B4EA3',route:'#1F4E9C','draw-point':'#D32F2F'};
-      var color=palette[item.type]||'#1F4E9C';
-      var popup='<strong>'+escapeHtml(item.name||'Map item')+'</strong>'+(item.type==='danger'?'<br>Zone status: '+escapeHtml(item.warningLevel&&item.warningLevel!=='green'?item.warningLevel.toUpperCase()+' WARNING':'No active warning'):'')+(item.description?'<br>'+escapeHtml(item.description):'');
-      if(item.destinationName)popup+='<br>Route to '+escapeHtml(item.destinationName);
+      var isShape=(item.type==='danger'&&Array.isArray(item.coordinates)&&item.coordinates.length>=3)||((item.type==='route'||item.type==='danger')&&Array.isArray(item.coordinates)&&item.coordinates.length>1)||item.type==='draw-point';
+      if(isShape){singleAndShapeItems.push(item);return;}
+      var key=item.latitude.toFixed(4)+','+item.longitude.toFixed(4);
+      if(!pointGroups[key])pointGroups[key]=[];
+      pointGroups[key].push(item);
+    });
+    var palette={danger:'#2E9B63',distress:'#D32F2F',evacuation:'#1F4E9C',police:'#1769AA',pnp:'#1769AA',fire:'#D64A32',mdrrmo:'#2E7D4F',hospital:'#0E7490',citizen:'#14213D',vulnerable:'#7B4EA3',route:'#1F4E9C','draw-point':'#D32F2F'};
+    function itemColor(item){return item.type==='danger'?(item.warningLevel==='red'?'#D32F2F':item.warningLevel==='orange'?'#EF7D22':item.warningLevel==='yellow'?'#E6B422':'#2E9B63'):(palette[item.type]||'#1F4E9C');}
+    function itemPopup(item){
+      var html='<strong>'+escapeHtml(item.name||'Map item')+'</strong>'+(item.type==='danger'?'<br>Zone status: '+escapeHtml(item.warningLevel&&item.warningLevel!=='green'?item.warningLevel.toUpperCase()+' WARNING':'No active warning'):'')+(item.description?'<br>'+escapeHtml(item.description):'');
+      if(item.destinationName)html+='<br>Route to '+escapeHtml(item.destinationName);
+      return html;
+    }
+    singleAndShapeItems.forEach(function(item){
+      var color=itemColor(item),popup=itemPopup(item);
       if(item.type==='draw-point'){
         L.marker([item.latitude,item.longitude],{interactive:false,keyboard:false,icon:L.divIcon({className:'',html:'<div class="sentinel-point">'+escapeHtml(item.pointNumber||'o')+'</div>',iconSize:[27,27],iconAnchor:[13,13]})}).addTo(overlayLayer).bindPopup(popup);
       } else if(item.type==='danger'&&Array.isArray(item.coordinates)&&item.coordinates.length>=3){
         L.polygon(item.coordinates.map(function(point){return [point.latitude,point.longitude]}),{color:color,weight:3,dashArray:item.name==='Danger area draft'?'7 7':null,fillColor:color,fillOpacity:item.name==='Danger area draft'?.16:.28,interactive:!mapLayers.drawingMode,bubblingMouseEvents:true}).addTo(overlayLayer).bindPopup(popup);
       } else if((item.type==='route'||item.type==='danger')&&Array.isArray(item.coordinates)&&item.coordinates.length>1){
         L.polyline(item.coordinates.map(function(point){return [point.latitude,point.longitude]}),{color:color,weight:5,opacity:.85,interactive:!mapLayers.drawingMode,bubblingMouseEvents:true}).addTo(overlayLayer).bindPopup(popup);
+      }
+    });
+    Object.keys(pointGroups).forEach(function(key){
+      var group=pointGroups[key];
+      var lead=group[0];
+      var color=itemColor(lead);
+      var glyph=markerGlyph(lead.type,color,lead.description,lead.name);
+      var badge=group.length>1?'<b class="sentinel-cluster-badge">'+group.length+'</b>':'';
+      var icon=L.divIcon({className:'',html:'<div class="sentinel-marker sentinel-marker-'+escapeHtml(lead.type)+'"><span style="background:'+color+'"><b>'+escapeHtml(glyph)+'</b></span>'+badge+'</div>',iconSize:[34,40],iconAnchor:[17,38],popupAnchor:[0,-34]});
+      var m=L.marker([lead.latitude,lead.longitude],{interactive:!mapLayers.drawingMode,keyboard:!mapLayers.drawingMode,icon:icon}).addTo(overlayLayer);
+      if(group.length===1){
+        m.bindPopup(itemPopup(lead));
+        if(lead.radiusMeters>0)L.circle([lead.latitude,lead.longitude],{radius:lead.radiusMeters,color:color,weight:1,fillColor:color,fillOpacity:.12,interactive:!mapLayers.drawingMode,bubblingMouseEvents:true}).addTo(overlayLayer);
       } else {
-        var glyph=markerGlyph(item.type,color,item.description,item.name);
-        var icon=L.divIcon({className:'',html:'<div class="sentinel-marker sentinel-marker-'+escapeHtml(item.type)+'"><span style="background:'+color+'"><b>'+escapeHtml(glyph)+'</b></span></div>',iconSize:[34,40],iconAnchor:[17,38],popupAnchor:[0,-34]});
-        L.marker([item.latitude,item.longitude],{interactive:!mapLayers.drawingMode,keyboard:!mapLayers.drawingMode,icon:icon}).addTo(overlayLayer).bindPopup(popup);
-        if(item.radiusMeters>0)L.circle([item.latitude,item.longitude],{radius:item.radiusMeters,color:color,weight:1,fillColor:color,fillOpacity:.12,interactive:!mapLayers.drawingMode,bubblingMouseEvents:true}).addTo(overlayLayer);
+        m.bindPopup(function(){
+          var wrap=document.createElement('div');wrap.className='sentinel-group-popup';
+          var page=0, perPage=4, selected=0;
+          function renderGroup(){
+            var pageCount=Math.max(1,Math.ceil(group.length/perPage));
+            var start=page*perPage;
+            var slice=group.slice(start,start+perPage);
+            if(selected<start||selected>=start+slice.length)selected=start;
+            var activeItem=group[selected]||group[0];
+            wrap.innerHTML='<div class="sentinel-group-head"><span>'+group.length+' at this location</span><span>'+escapeHtml(lead.latitude.toFixed(4))+', '+escapeHtml(lead.longitude.toFixed(4))+'</span></div><div class="sentinel-tabs"></div><div class="sentinel-tab-panel">'+itemPopup(activeItem)+'</div>'+(pageCount>1?'<div class="sentinel-tab-pager"><button type="button" data-dir="-1"'+(page<=0?' disabled':'')+'>Prev</button><span>Page '+(page+1)+' / '+pageCount+'</span><button type="button" data-dir="1"'+(page>=pageCount-1?' disabled':'')+'>Next</button></div>':'');
+            var tabsEl=wrap.querySelector('.sentinel-tabs');
+            slice.forEach(function(it,idx){
+              var globalIdx=start+idx;
+              var btn=document.createElement('button');btn.type='button';
+              btn.className='sentinel-tab'+(globalIdx===selected?' active':'');
+              btn.textContent=it.name||('Person '+(globalIdx+1));
+              btn.addEventListener('click',function(ev){ev.stopPropagation();selected=globalIdx;renderGroup();});
+              tabsEl.appendChild(btn);
+            });
+            wrap.querySelectorAll('.sentinel-tab-pager button').forEach(function(btn){
+              btn.addEventListener('click',function(ev){ev.stopPropagation();page=Math.max(0,Math.min(pageCount-1,page+Number(btn.getAttribute('data-dir'))));selected=page*perPage;renderGroup();});
+            });
+          }
+          renderGroup();
+          return wrap;
+        },{maxWidth:290});
       }
     });
     if(items&&items.length&& !marker){

@@ -17,7 +17,7 @@ service cloud.firestore {
         ])
         && request.resource.data.keys().hasOnly([
           'fullName', 'firstName', 'lastName', 'middleName', 'nameExtension',
-          'email', 'phone', 'address', 'municipality', 'barangay', 'street',
+          'email', 'phone', 'phoneVerified', 'address', 'municipality', 'barangay', 'street',
           'supportNeeds', 'role', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.email == request.auth.token.email
@@ -30,7 +30,7 @@ service cloud.firestore {
         && request.resource.data.email == resource.data.email
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'fullName', 'firstName', 'lastName', 'middleName', 'nameExtension',
-          'phone', 'address', 'municipality', 'barangay', 'street', 'supportNeeds', 'updatedAt'
+          'phone', 'phoneVerified', 'address', 'municipality', 'barangay', 'street', 'supportNeeds', 'updatedAt'
         ]);
     }
 

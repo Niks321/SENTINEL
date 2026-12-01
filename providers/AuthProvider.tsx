@@ -5,7 +5,7 @@ import { isFirebaseConfigured } from '../lib/firebase';
 import { auth, ensureAuthPersistence } from '../lib/firebaseAuth';
 import { logout, refreshEmailVerification as refreshVerification, reserveExistingProfileIdentity } from '../lib/authService';
 
-const INACTIVITY_LIMIT_MS = 10 * 60 * 1000;
+const INACTIVITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 
 type AuthContextValue = { user: User | null; loading: boolean; configured: boolean; emailVerified: boolean; responderAuthorized: boolean; registrationInProgress: boolean; setRegistrationInProgress: (value: boolean) => void; refreshEmailVerification: () => Promise<boolean> };
 const AuthContext = createContext<AuthContextValue>({ user: null, loading: true, configured: false, emailVerified: false, responderAuthorized: false, registrationInProgress: false, setRegistrationInProgress: () => undefined, refreshEmailVerification: async () => false });
@@ -80,7 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 function SessionSecurityGuard({ user, children }: { user: User | null; children: ReactNode }) {
-  const lastActivity = useRef(Date.now());
+  const lastActivity = useRef(0);
   const signingOut = useRef(false);
 
   const markActivity = useCallback(() => { lastActivity.current = Date.now(); }, []);
@@ -99,8 +99,10 @@ function SessionSecurityGuard({ user, children }: { user: User | null; children:
     let appStateSubscription: { remove: () => void } | undefined;
     if (Platform.OS !== 'web') {
       appStateSubscription = AppState.addEventListener('change', (state: AppStateStatus) => {
-        if (state === 'background') signOutForSecurity();
-        else if (state === 'active') markActivity();
+        if (state === 'active') {
+          if (Date.now() - lastActivity.current >= INACTIVITY_LIMIT_MS) signOutForSecurity();
+          else markActivity();
+        }
       });
     }
     return () => { clearInterval(interval); appStateSubscription?.remove(); };

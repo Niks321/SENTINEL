@@ -23,6 +23,7 @@ export type EvacuationAssignment = EvacuationPerson & {
   shelter?: MapFeature;
   distanceMeters?: number;
   inDangerZone: boolean;
+  nearDangerZone?: boolean;
   totalPriorityPoints: number;
   route: { latitude: number; longitude: number }[];
 };
@@ -60,22 +61,22 @@ export function buildEvacuationPeople(citizens: CitizenRecord[], statuses: Recor
   const markedVulnerable = features.filter(feature => feature.type === 'vulnerable'
     && Number.isFinite(feature.latitude) && feature.latitude >= -90 && feature.latitude <= 90
     && Number.isFinite(feature.longitude) && feature.longitude >= -180 && feature.longitude <= 180).map(feature => {
-    const category = (feature.description || '').replace(/^\s*assistance category\s*:\s*/i, '').trim()
-      || feature.name.replace(/^\s*vulnerable person\s*[-:]?\s*/i, '').replace(/\s+\d+$/, '').trim()
-      || 'Other assistance need';
-    const points = calculateSupportNeedPoints([category]);
-    return {
-      id: `map-vulnerable:${feature.id}`,
-      name: feature.name || `Vulnerable marker - ${category}`,
-      latitude: feature.latitude,
-      longitude: feature.longitude,
-      priority: 'vulnerable' as const,
-      reason: `Map marker: ${category} (+${points}). No citizen account is linked to this marker.`,
-      priorityPoints: points,
-      supportNeeds: [category],
-      source: 'map_marker' as const,
-    };
-  });
+      const category = (feature.description || '').replace(/^\s*assistance category\s*:\s*/i, '').trim()
+        || feature.name.replace(/^\s*vulnerable person\s*[-:]?\s*/i, '').replace(/\s+\d+$/, '').trim()
+        || 'Other assistance need';
+      const points = calculateSupportNeedPoints([category]);
+      return {
+        id: `map-vulnerable:${feature.id}`,
+        name: feature.name || `Vulnerable marker - ${category}`,
+        latitude: feature.latitude,
+        longitude: feature.longitude,
+        priority: 'vulnerable' as const,
+        reason: `Map marker: ${category} (+${points}). No citizen account is linked to this marker.`,
+        priorityPoints: points,
+        supportNeeds: [category],
+        source: 'map_marker' as const,
+      };
+    });
   return [...locatedPeople, ...markedVulnerable];
 }
 
@@ -136,14 +137,45 @@ function distanceMeters(a: { latitude: number; longitude: number }, b: { latitud
   return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
+const NEAR_DANGER_THRESHOLD_METERS = 500;
+
+function distanceToPolygonMeters(point: { latitude: number; longitude: number }, zone: MapFeature) {
+  const ring = zone.coordinates;
+  if (!ring || ring.length < 3) return Number.POSITIVE_INFINITY;
+  if (inPolygon(point, zone)) return 0;
+  const cosLat = Math.cos((point.latitude * Math.PI) / 180) || 1;
+  const px = point.longitude * cosLat;
+  const py = point.latitude;
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const ax = a.longitude * cosLat;
+    const ay = a.latitude;
+    const bx = b.longitude * cosLat;
+    const by = b.latitude;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const denom = dx * dx + dy * dy;
+    const t = denom === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / denom));
+    const d = distanceMeters(point, { latitude: a.latitude + t * (b.latitude - a.latitude), longitude: a.longitude + t * (b.longitude - a.longitude) });
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 export function buildEvacuationAssignments(people: EvacuationPerson[], features: MapFeature[]): EvacuationAssignment[] {
-  const dangerZones = features.filter(feature => feature.type === 'danger' && feature.warningLevel === 'red' && (feature.coordinates?.length ?? 0) >= 3);
+  const dangerZones = features.filter(feature => feature.type === 'danger' && feature.warningLevel && feature.warningLevel !== 'green' && (feature.coordinates?.length ?? 0) >= 3);
   const shelters = features.filter(feature => feature.type === 'evacuation' && !dangerZones.some(zone => inPolygon(feature, zone)));
   return people.map<EvacuationAssignment>(person => {
     const inDangerZone = dangerZones.some(zone => inPolygon(person, zone));
+    const minDangerDist = dangerZones.reduce((best, zone) => Math.min(best, distanceToPolygonMeters(person, zone)), Number.POSITIVE_INFINITY);
+    const nearDangerZone = !inDangerZone && minDangerDist <= NEAR_DANGER_THRESHOLD_METERS;
     const shelter = [...shelters].sort((a, b) => distanceMeters(person, a) - distanceMeters(person, b))[0];
-    const totalPriorityPoints = person.priorityPoints + (inDangerZone ? 50 : 0);
-    return { ...person, inDangerZone, totalPriorityPoints, ...(shelter ? { shelter, distanceMeters: distanceMeters(person, shelter) } : {}), route: [] };
+    const totalPriorityPoints = person.priorityPoints + (inDangerZone ? 50 : nearDangerZone ? 30 : 0);
+    const dangerNote = inDangerZone ? 'Inside danger zone (+50)' : nearDangerZone ? `Near danger zone (~${Math.round(minDangerDist)} m, +30)` : '';
+    const reason = [person.reason, dangerNote].filter(Boolean).join(' · ');
+    return { ...person, reason, inDangerZone, nearDangerZone, totalPriorityPoints, ...(shelter ? { shelter, distanceMeters: distanceMeters(person, shelter) } : {}), route: [] };
   }).sort((a, b) => Number(b.priority === 'vulnerable') - Number(a.priority === 'vulnerable')
     || b.totalPriorityPoints - a.totalPriorityPoints
     || (a.distanceMeters ?? Number.POSITIVE_INFINITY) - (b.distanceMeters ?? Number.POSITIVE_INFINITY));
@@ -181,6 +213,42 @@ export async function findRoadEvacuationRoute(person: EvacuationPerson, features
 
   if (!routingServiceResponded) throw new Error('The public road routing service is unavailable. Check your connection and retry.');
   return candidates.sort((a, b) => a.durationSeconds - b.durationSeconds || a.distanceMeters - b.distanceMeters)[0] ?? null;
+}
+
+export type RoadApproachRoute = {
+  coordinates: { latitude: number; longitude: number }[];
+  distanceMeters: number;
+  durationSeconds: number;
+};
+
+/** Computes a road route from the responder's current position to an evacuee's coordinates. */
+export async function findRoadApproachRoute(
+  from: { latitude: number; longitude: number },
+  to: { latitude: number; longitude: number },
+  features: MapFeature[],
+): Promise<RoadApproachRoute | null> {
+  const zones = features.filter(feature => feature.type === 'danger' && feature.warningLevel === 'red' && (feature.coordinates?.length ?? 0) >= 3);
+  const coordinates = `${from.longitude},${from.latitude};${to.longitude},${to.latitude}`;
+  const url = `https://router.project-osrm.org/route/v1/driving/${coordinates}?alternatives=3&steps=true&overview=full&geometries=geojson`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    const payload = await response.json() as { code?: string; routes?: { geometry?: { coordinates?: [number, number][] }; distance?: number; duration?: number }[] };
+    if (payload.code !== 'Ok' || !payload.routes?.length) return null;
+    const valid = payload.routes.flatMap(route => {
+      const path = route.geometry?.coordinates?.map(([longitude, latitude]) => ({ latitude, longitude })) ?? [];
+      if (path.length < 2) return [];
+      return [{ coordinates: path, distanceMeters: route.distance ?? 0, durationSeconds: route.duration ?? 0, safe: routeAvoidsZones(path, zones) }];
+    });
+    const safeFirst = valid.sort((a, b) => Number(b.safe) - Number(a.safe) || a.durationSeconds - b.durationSeconds)[0];
+    return safeFirst ? { coordinates: safeFirst.coordinates, distanceMeters: safeFirst.distanceMeters, durationSeconds: safeFirst.durationSeconds } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function formatDistance(meters?: number) {

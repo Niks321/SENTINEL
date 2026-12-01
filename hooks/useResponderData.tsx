@@ -2,9 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { Text, View } from 'react-native';
 import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../theme';
+import { ResponderDistressMonitor } from '../components/ResponderDistressMonitor';
 import {
   subscribeCitizens, subscribeStatuses, subscribeLocations, subscribeDistressSignals,
-  subscribeMapFeatures, subscribeResponseReports,
+  subscribeMapFeatures, subscribePrivateMapFeatures, subscribeResponseReports,
   RESPONDER_FEED_LIMIT, type CitizenRecord, type CitizenStatus, type DistressReport, type LivePoint, type MapFeature, type ResponderReport,
 } from '../lib/responderService';
 
@@ -24,10 +25,12 @@ export function ResponderDataProvider({ children }: { children: ReactNode }) {
   const [citizens, setCitizens] = useState<CitizenRecord[]>([]);
   const [statuses, setStatuses] = useState<Record<string, CitizenStatus>>({});
   const [locationSnapshot, setLocationSnapshot] = useState<Record<string, LivePoint>>({});
-  const [locationClock, setLocationClock] = useState(Date.now());
+  const [locationClock, setLocationClock] = useState(() => Date.now());
   const [signals, setSignals] = useState<DistressReport[]>([]);
-  const [features, setFeatures] = useState<MapFeature[]>([]);
+  const [publicFeatures, setPublicFeatures] = useState<MapFeature[]>([]);
+  const [privateFeatures, setPrivateFeatures] = useState<MapFeature[]>([]);
   const [reports, setReports] = useState<ResponderReport[]>([]);
+  const features = useMemo(() => [...publicFeatures, ...privateFeatures], [publicFeatures, privateFeatures]);
   const [error, setError] = useState<string | null>(null);
   const [feedLimits, setFeedLimits] = useState<string[]>([]);
   const locations = useMemo(() => Object.fromEntries(Object.entries(locationSnapshot).filter(([, point]) =>
@@ -53,14 +56,26 @@ export function ResponderDataProvider({ children }: { children: ReactNode }) {
       subscribeStatuses(setStatuses, feedError(setError, 'citizen safety status', 'Realtime Database')),
       subscribeLocations(setLocationSnapshot, feedError(setError, 'shared locations', 'Realtime Database')),
       subscribeDistressSignals(value => { updateFeedLimit('signals', Object.keys(value).length); setSignals(Object.entries(value).map(([id, item]) => ({ ...item, signalId: item.signalId || id })).sort((a, b) => b.createdAt - a.createdAt)); }, feedError(setError, 'distress signals', 'Realtime Database')),
-      subscribeMapFeatures(value => { updateFeedLimit('features', Object.keys(value).length); setFeatures(Object.entries(value).map(([id, item]) => ({ ...item, id }))); }, feedError(setError, 'map features', 'Realtime Database')),
+      subscribeMapFeatures(value => { updateFeedLimit('features', Object.keys(value).length); setPublicFeatures(Object.entries(value).map(([id, item]) => ({ ...item, id }))); }, feedError(setError, 'map features', 'Realtime Database')),
+      subscribePrivateMapFeatures(
+        value => { setPrivateFeatures(Object.entries(value).map(([id, item]) => ({ ...item, id }))); },
+        reason => {
+          const code = (reason as Error & { code?: string }).code;
+          if (code === 'permission-denied' || code === 'PERMISSION_DENIED') {
+            setPrivateFeatures([]);
+            console.warn('[Responder data] privateMapFeatures read denied; deploy database.rules.json to enable private vulnerable markers.');
+            return;
+          }
+          feedError(setError, 'vulnerable map markers', 'Realtime Database')(reason);
+        },
+      ),
       subscribeResponseReports(value => { updateFeedLimit('reports', Object.keys(value).length); setReports(Object.entries(value).map(([id, item]) => ({ ...item, id })).sort((a, b) => b.createdAt - a.createdAt)); }, feedError(setError, 'response reports', 'Realtime Database')),
     ];
     return () => stops.forEach(stop => stop());
   }, [updateFeedLimit, user]);
 
   const value = useMemo(() => ({ citizens, statuses, locations, signals, features, reports, error, feedLimits }), [citizens, statuses, locations, signals, features, reports, error, feedLimits]);
-  return <Context.Provider value={value}><View style={{ flex: 1 }}><ResponderFeedLimitNotice feeds={feedLimits} />{children}</View></Context.Provider>;
+  return <Context.Provider value={value}><View style={{ flex: 1 }}><ResponderFeedLimitNotice feeds={feedLimits} /><ResponderDistressMonitor signals={signals} citizens={citizens} />{children}</View></Context.Provider>;
 }
 
 function feedError(setError: (error: string) => void, feed: string, service: 'Firestore' | 'Realtime Database') {

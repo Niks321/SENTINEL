@@ -1,130 +1,285 @@
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Card } from '../../components/Card';
 import { CitizenSafetyStatus } from '../../components/CitizenSafetyStatus';
 import { DistressSignalButton } from '../../components/DistressSignalButton';
-import { ScreenHeader } from '../../components/ScreenHeader';
 import { SectionTitle } from '../../components/SectionTitle';
-import { ScrollHint, useScrollHint } from '../../components/ScrollHint';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../theme';
 import { useDeviceLocation } from '../../hooks/useDeviceLocation';
 import { useWeather } from '../../hooks/useWeather';
-import { CitizenDistressNotice } from '../../components/CitizenDistressNotice';
-import { CitizenSafetyAlerts } from '../../components/CitizenSafetyAlerts';
+import { subscribeActiveWarning, subscribeCitizenDistress, subscribeLatestBroadcast } from '../../lib/responderService';
+import { getDismissedNotificationIdsSnapshot, subscribeDismissedNotifications } from '../../lib/dismissedNotifications';
 
 export default function DashboardScreen() {
   const { colors, spacing } = useTheme();
   const { user } = useAuth();
   const { width } = useWindowDimensions();
-  const scrollHint = useScrollHint();
   const greetingName = user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Citizen';
   const { location, placeName } = useDeviceLocation();
-  const { weather, isLoading, hasError } = useWeather(location?.coords.latitude, location?.coords.longitude);
+  const { weather, isLoading } = useWeather(location?.coords.latitude, location?.coords.longitude);
   const rainChance = weather?.forecast[0]?.rainChance;
   const weatherTitle = weather?.rainTiming || weather?.current || (isLoading ? 'Checking local weather' : 'Weather update unavailable');
+  const isWide = width >= 920;
+  const [warningId, setWarningId] = useState('');
+  const [broadcastId, setBroadcastId] = useState('');
+  const [distressKey, setDistressKey] = useState('');
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => getDismissedNotificationIdsSnapshot());
 
-  return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
-    <ScrollView
-      contentContainerStyle={{ paddingHorizontal: spacing.base, paddingTop: spacing.md, paddingBottom: 44 }}
-      onLayout={scrollHint.onLayout}
-      onContentSizeChange={scrollHint.onContentSizeChange}
-      onScroll={scrollHint.onScroll}
-      scrollEventThrottle={scrollHint.scrollEventThrottle}
-    >
-      <ScreenHeader title={`Good day, ${greetingName}`} subtitle={placeName || 'Your local safety information'} right={<Pressable accessibilityRole="button" accessibilityLabel="Notifications" onPress={() => router.push('/notifications')} style={[styles.notificationButton, { backgroundColor: colors.surface, borderColor: colors.border }]}><MaterialCommunityIcons name="bell-outline" size={21} color={colors.primary} /></Pressable>} />
+  useEffect(() => subscribeDismissedNotifications(() => {
+    setDismissedIds(new Set(getDismissedNotificationIdsSnapshot()));
+  }), []);
 
-      <Pressable accessibilityRole="button" accessibilityLabel="Open local weather" onPress={() => router.push('/(tabs)/weather')} style={[styles.statusHero, { backgroundColor: colors.navy }]}>
-        <View style={styles.heroTopline}>
-          <View style={styles.liveRow}><View style={styles.liveDot} /><Text style={styles.liveText}>LOCAL BRIEFING</Text></View>
-          <MaterialCommunityIcons name="weather-partly-cloudy" size={26} color="#FFFFFF" />
-        </View>
-        <Text style={styles.statusHeroTitle}>{placeName ? placeName.split(',')[0] : 'Your community'}</Text>
-        <Text style={styles.statusHeroSubtitle}>{weatherTitle}</Text>
-        <View style={styles.heroBottom}>
-          <Text style={styles.heroMeta}>{rainChance != null ? `${rainChance}% chance of rain today` : 'Tap for local weather and alerts'}</Text>
-          <View style={styles.heroArrow}><MaterialCommunityIcons name="arrow-up-right" size={18} color="#16324F" /></View>
-        </View>
-        <View pointerEvents="none" style={styles.heroOrb} />
-      </Pressable>
+  useEffect(() => {
+    try {
+      const stopWarning = subscribeActiveWarning(
+        w => setWarningId(w && w.warningLevel !== 'none' ? `warning:${w.broadcastId || w.updatedAt}` : ''),
+        () => setWarningId(''),
+      );
+      const stopBroadcast = subscribeLatestBroadcast(
+        b => setBroadcastId(b ? `broadcast:${b.id}` : ''),
+        () => setBroadcastId(''),
+      );
+      return () => {
+        stopWarning();
+        stopBroadcast();
+      };
+    } catch {
+      return undefined;
+    }
+  }, []);
 
-      <View style={styles.quickActions}>
-        <QuickAction icon="map-outline" label="Live map" onPress={() => router.push('/(tabs)/map')} colors={colors} />
-        <QuickAction icon="weather-cloudy" label="Forecast" onPress={() => router.push('/(tabs)/weather')} colors={colors} />
-        <QuickAction icon="phone-in-talk-outline" label="Hotlines" onPress={() => router.push('/(tabs)/communication')} colors={colors} />
-      </View>
+  useEffect(() => {
+    if (!user) return;
+    try {
+      return subscribeCitizenDistress(
+        user.uid,
+        d => setDistressKey(d && d.status !== 'resolved' ? `distress:${d.signalId}:${d.status}` : ''),
+        () => setDistressKey(''),
+      );
+    } catch {
+      return undefined;
+    }
+  }, [user]);
 
-      <CitizenDistressNotice />
-      <CitizenSafetyAlerts />
+  const hasWarning = Boolean(warningId && !dismissedIds.has(warningId));
+  const hasBroadcast = Boolean(broadcastId && !dismissedIds.has(broadcastId));
+  const hasDistress = Boolean(distressKey && !dismissedIds.has(distressKey));
+  const notificationCount = Number(hasWarning) + Number(hasBroadcast && !hasWarning) + Number(hasDistress);
 
-      <View style={[styles.dashboardColumns, width >= 980 && styles.dashboardColumnsWide]}>
-        <View style={styles.primaryColumn}>
-          <SectionTitle title="Emergency help" subtitle="For immediate danger, send your location to responders." />
-          <Card style={styles.distressCard}><DistressSignalButton /></Card>
-          <Pressable onPress={() => router.push('/(tabs)/communication')} style={({ pressed }) => [styles.callCard, { backgroundColor: colors.secondary, opacity: pressed ? 0.88 : 1 }]}><View style={styles.callIcon}><MaterialCommunityIcons name="phone" size={21} color={colors.secondary} /></View><View style={{ flex: 1 }}><Text style={styles.callTitle}>Emergency hotlines</Text><Text style={styles.callCopy}>Call local responders and support services</Text></View><MaterialCommunityIcons name="chevron-right" size={21} color="#16324F" /></Pressable>
-        </View>
-
-        <View style={[styles.secondaryColumn, width >= 980 && styles.secondaryColumnWide]}>
-          <SectionTitle title="Safety check-in" subtitle="Share how you are doing with responders." />
-          <Card><CitizenSafetyStatus /></Card>
-
-          <SectionTitle title="Today’s conditions" />
-          <Pressable accessibilityRole="button" onPress={() => router.push('/(tabs)/weather')}>
-            <Card style={styles.weatherCard}>
-              <View style={[styles.weatherIcon, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name={rainChance != null && rainChance > 0 ? 'weather-rainy' : 'weather-partly-cloudy'} size={22} color={colors.primary} /></View>
-              <View style={styles.weatherCopy}>
-                <Text style={[styles.title, { color: colors.text }]}>{weatherTitle}</Text>
-                {rainChance != null && <Text style={[styles.body, { color: colors.muted }]}>{`${rainChance}% chance of rain today`}</Text>}
-                <Text style={[styles.body, { color: colors.muted }]}>{weather?.todayAdvice || (hasError ? 'Open the conditions page to retry the forecast.' : 'Tap to see the weekly forecast and hazards.')}</Text>
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+      <ScrollView contentContainerStyle={[styles.scrollContent, { paddingHorizontal: spacing.base, paddingTop: spacing.md }]}>
+        <View style={styles.pageContainer}>
+          {/* Clean Top Bar */}
+          <View style={styles.topBar}>
+            <View style={styles.topBarCopy}>
+              <Text style={[styles.brandEyebrow, { color: colors.muted }]}>SENTINEL</Text>
+              <Text style={[styles.greetingTitle, { color: colors.text }]}>{`Hello, ${greetingName}`}</Text>
+              <View style={styles.locationRow}>
+                <MaterialCommunityIcons name="map-marker-outline" size={14} color={colors.muted} />
+                <Text numberOfLines={1} style={[styles.locationText, { color: colors.muted }]}>
+                  {placeName || 'Local safety area'}
+                </Text>
               </View>
-              <MaterialCommunityIcons name="chevron-right" size={21} color={colors.muted} />
-            </Card>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Notifications${notificationCount > 0 ? `, ${notificationCount} active` : ''}`}
+              onPress={() => router.push('/notifications')}
+              style={({ pressed }) => [
+                styles.notificationButton,
+                { backgroundColor: colors.surface, borderColor: notificationCount > 0 ? colors.secondary : colors.border, opacity: pressed ? 0.75 : 1 },
+              ]}
+            >
+              <MaterialCommunityIcons name="bell-outline" size={20} color={colors.primary} />
+              {notificationCount > 0 ? (
+                <View style={[styles.notifBadge, { backgroundColor: colors.secondary }]}>
+                  <Text style={[styles.notifBadgeText, { color: colors.navy }]}>{notificationCount}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+          </View>
+
+          {/* Unified Local Briefing Card (30% Navy) */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open local weather"
+            onPress={() => router.push('/(tabs)/weather')}
+            style={({ pressed }) => [styles.heroCard, { backgroundColor: colors.navy, opacity: pressed ? 0.94 : 1 }]}
+          >
+            <View style={styles.heroTop}>
+              <View style={styles.livePill}>
+                <View style={[styles.liveDot, { backgroundColor: colors.secondary }]} />
+                <Text style={styles.liveText}>LOCAL CONDITIONS</Text>
+              </View>
+              <MaterialCommunityIcons
+                name={rainChance != null && rainChance > 0 ? 'weather-rainy' : 'weather-partly-cloudy'}
+                size={22}
+                color="#FFFFFF"
+              />
+            </View>
+            <Text style={styles.heroPlace}>{placeName ? placeName.split(',')[0] : 'Your community'}</Text>
+            <Text style={styles.heroSummary}>{weatherTitle}</Text>
+            <View style={styles.heroFooter}>
+              <Text style={styles.heroMeta}>
+                {rainChance != null ? `${rainChance}% chance of rain today` : 'Tap for forecast and advisories'}
+              </Text>
+              <MaterialCommunityIcons name="arrow-right" size={18} color={colors.secondary} />
+            </View>
           </Pressable>
+
+          {/* Compact 3-Action Bar */}
+          <View style={styles.quickRow}>
+            <QuickPill icon="map-outline" label="Safety map" onPress={() => router.push('/(tabs)/map')} colors={colors} />
+            <QuickPill icon="weather-cloudy" label="Forecast" onPress={() => router.push('/(tabs)/weather')} colors={colors} />
+            <QuickPill icon="phone-in-talk-outline" label="Hotlines" onPress={() => router.push('/(tabs)/communication')} colors={colors} />
+          </View>
+
+          {/* Main 2-Zone Layout */}
+          <View style={[styles.columns, isWide && styles.columnsWide]}>
+            <View style={styles.primaryCol}>
+              <SectionTitle title="Emergency SOS" subtitle="Send your GPS location to responders" />
+              <Card style={[styles.distressCard, { borderColor: colors.secondary }]}>
+                <DistressSignalButton />
+              </Card>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => { void Linking.openURL('tel:911'); }}
+                style={({ pressed }) => [styles.call911Bar, { backgroundColor: colors.secondary, opacity: pressed ? 0.9 : 1 }]}
+              >
+                <MaterialCommunityIcons name="phone-alert-outline" size={20} color={colors.navy} />
+                <Text style={[styles.call911Text, { color: colors.navy }]}>Call 911 for immediate danger</Text>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.navy} />
+              </Pressable>
+            </View>
+
+            <View style={[styles.secondaryCol, isWide && styles.secondaryColWide]}>
+              <SectionTitle title="Safety check-in" subtitle="Share your current status" />
+              <Card>
+                <CitizenSafetyStatus />
+              </Card>
+            </View>
+          </View>
         </View>
-      </View>
-    </ScrollView>
-    <ScrollHint visible={scrollHint.visible} />
-  </SafeAreaView>;
+      </ScrollView>
+    </SafeAreaView>
+  );
 }
 
-function QuickAction({ icon, label, onPress, colors }: { icon: keyof typeof MaterialCommunityIcons.glyphMap; label: string; onPress: () => void; colors: ReturnType<typeof useTheme>['colors'] }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.quickAction, { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.76 : 1 }]}>
-    <View style={[styles.quickIcon, { backgroundColor: colors.navy }]}><MaterialCommunityIcons name={icon} size={19} color="#FFFFFF" /></View>
-    <Text style={[styles.quickLabel, { color: colors.text }]}>{label}</Text>
-    <MaterialCommunityIcons name="arrow-up-right" size={14} color={colors.secondary} />
-  </Pressable>;
+function QuickPill({
+  icon,
+  label,
+  onPress,
+  colors,
+}: {
+  icon: keyof typeof MaterialCommunityIcons.glyphMap;
+  label: string;
+  onPress: () => void;
+  colors: ReturnType<typeof useTheme>['colors'];
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.quickPill,
+        { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+      ]}
+    >
+      <MaterialCommunityIcons name={icon} size={18} color={colors.navy} />
+      <Text numberOfLines={1} style={[styles.quickLabel, { color: colors.text }]}>{label}</Text>
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
-  statusHero: { minHeight: 188, borderRadius: 20, padding: 20, marginTop: 20, marginBottom: 14, overflow: 'hidden' },
-  heroTopline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  liveRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  liveDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#FF6B35' },
-  liveText: { color: '#D5DFE8', fontSize: 9, fontWeight: '900', letterSpacing: 1.15 },
-  statusHeroTitle: { color: '#FFFFFF', fontSize: 25, fontWeight: '800', letterSpacing: -0.7 },
-  statusHeroSubtitle: { color: '#D5DFE8', fontSize: 14, lineHeight: 20, marginTop: 4 },
-  heroBottom: { marginTop: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroMeta: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
-  heroArrow: { width: 32, height: 32, borderRadius: 11, backgroundColor: '#FF6B35', alignItems: 'center', justifyContent: 'center' },
-  heroOrb: { position: 'absolute', width: 180, height: 180, borderRadius: 90, right: -95, top: 72, borderWidth: 28, borderColor: '#FFFFFF0C' },
-  quickActions: { flexDirection: 'row', gap: 9, marginBottom: 6 },
-  quickAction: { flex: 1, minHeight: 76, borderWidth: 1, borderRadius: 15, paddingHorizontal: 10, paddingVertical: 9, justifyContent: 'space-between' },
-  quickIcon: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  quickLabel: { fontSize: 11, fontWeight: '800', marginTop: 6 },
-  dashboardColumns: { flexDirection: 'column' },
-  dashboardColumnsWide: { flexDirection: 'row', alignItems: 'flex-start', gap: 24 },
-  primaryColumn: { flex: 1, minWidth: 0 },
-  secondaryColumn: { flex: 1, minWidth: 0 },
-  secondaryColumnWide: { flex: 0.72, maxWidth: 390 },
-  distressCard: { borderColor: '#FF6B35', borderWidth: 1.5, padding: 16 },
-  callCard: { minHeight: 82, borderRadius: 18, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 12 },
-  callIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  callTitle: { color: '#16324F', fontSize: 14, fontWeight: '800' },
-  callCopy: { color: '#16324FCC', fontSize: 12, marginTop: 4 },
-  notificationButton: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 16 },
-  weatherCard: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  weatherIcon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  weatherCopy: { flex: 1 }, title: { fontSize: 15, fontWeight: '700' }, body: { fontSize: 13, lineHeight: 19, marginTop: 4 },
+  scrollContent: { paddingBottom: 32 },
+  pageContainer: { width: '100%', maxWidth: 1080, alignSelf: 'center' },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 14,
+  },
+  topBarCopy: { flex: 1, minWidth: 0 },
+  brandEyebrow: { fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
+  greetingTitle: { fontSize: 24, fontWeight: '800', letterSpacing: -0.5, marginTop: 2 },
+  locationRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
+  locationText: { fontSize: 12, flex: 1 },
+  notificationButton: {
+    width: 42,
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderRadius: 13,
+    flexShrink: 0,
+  },
+  notifBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  notifBadgeText: { fontSize: 10, fontWeight: '900' },
+  heroCard: {
+    borderRadius: 18,
+    padding: 18,
+    marginBottom: 12,
+  },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF14',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  liveDot: { width: 6, height: 6, borderRadius: 3 },
+  liveText: { color: '#EAF0F6', fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  heroPlace: { color: '#FFFFFF', fontSize: 20, fontWeight: '800', letterSpacing: -0.3 },
+  heroSummary: { color: '#D5DFE8', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  heroFooter: { marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  heroMeta: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', flex: 1 },
+  quickRow: { flexDirection: 'row', gap: 10, marginBottom: 4 },
+  quickPill: {
+    flex: 1,
+    minHeight: 46,
+    borderWidth: 1,
+    borderRadius: 13,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  quickLabel: { fontSize: 12, fontWeight: '800' },
+  columns: { flexDirection: 'column', gap: 4 },
+  columnsWide: { flexDirection: 'row', alignItems: 'flex-start', gap: 24 },
+  primaryCol: { flex: 1, minWidth: 0 },
+  secondaryCol: { flex: 1, minWidth: 0 },
+  secondaryColWide: { flex: 0.8, maxWidth: 400 },
+  distressCard: { borderWidth: 1.5, padding: 15 },
+  call911Bar: {
+    minHeight: 50,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 10,
+  },
+  call911Text: { flex: 1, fontSize: 13, fontWeight: '800' },
 });

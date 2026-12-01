@@ -19,7 +19,8 @@ export type LivePoint = { latitude: number; longitude: number; accuracy?: number
 export type DistressStatus = 'unassigned' | 'assigned' | 'on_the_way' | 'acknowledged' | 'resolved';
 export type DistressReport = { signalId: string; userId: string; name: string; email: string; latitude: number; longitude: number; accuracyMeters: number; accuracyKnown: boolean; radiusMeters: number; status: DistressStatus; needType?: string; details?: string; assignedTo?: string; assignedResponder?: string; createdAt: number };
 export type WarningLevel = 'yellow' | 'orange' | 'red';
-export type MapFeature = { id: string; type: 'danger' | 'evacuation' | 'police' | 'fire' | 'mdrrmo' | 'vulnerable' | 'route'; name: string; latitude: number; longitude: number; radiusMeters?: number; description?: string; warningLevel?: WarningLevel | 'green'; destinationName?: string; destinationLatitude?: number; destinationLongitude?: number; coordinates?: { latitude: number; longitude: number }[]; updatedAt?: number; createdBy?: string };
+export type MapFeature = { id: string; type: 'danger' | 'evacuation' | 'police' | 'fire' | 'mdrrmo' | 'hospital' | 'vulnerable' | 'route'; name: string; latitude: number; longitude: number; radiusMeters?: number; description?: string; warningLevel?: WarningLevel | 'green'; destinationName?: string; destinationLatitude?: number; destinationLongitude?: number; coordinates?: { latitude: number; longitude: number }[]; updatedAt?: number; createdBy?: string };
+export const CITIZEN_ALLOWED_MAP_TYPES = new Set<MapFeature['type']>(['evacuation', 'police', 'fire', 'mdrrmo', 'hospital', 'danger', 'route']);
 export type ResponderReport = { id: string; title: string; category: string; description: string; status: 'open' | 'in_progress' | 'resolved'; latitude?: number; longitude?: number; createdAt: number; createdBy: string };
 export const COMMUNICATION_AGENCIES = ['MDRRMO', 'PNP', 'BFP', 'RHU / Health', 'Other'] as const;
 export type CommunicationAgency = typeof COMMUNICATION_AGENCIES[number];
@@ -63,6 +64,7 @@ export const subscribeStatuses = (callback: (value: Record<string, CitizenStatus
 export const subscribeLocations = (callback: (value: Record<string, LivePoint>) => void, onError: (error: Error) => void) => subscribeNode('liveLocations', callback, onError);
 export const subscribeDistressSignals = (callback: (value: Record<string, DistressReport>) => void, onError: (error: Error) => void) => subscribeQuery('distressSignals', 'createdAt', callback, onError);
 export const subscribeMapFeatures = (callback: (value: Record<string, Omit<MapFeature, 'id'>>) => void, onError: (error: Error) => void) => subscribeQuery('mapFeatures', 'updatedAt', callback, onError);
+export const subscribePrivateMapFeatures = (callback: (value: Record<string, Omit<MapFeature, 'id'>>) => void, onError: (error: Error) => void) => subscribeQuery('privateMapFeatures', 'updatedAt', callback, onError);
 export const subscribeResponseReports = (callback: (value: Record<string, Omit<ResponderReport, 'id'>>) => void, onError: (error: Error) => void) => subscribeQuery('responseReports', 'createdAt', callback, onError);
 
 function subscribeQuery<T>(path: string, childKey: string, onUpdate: (value: T) => void, onError: (error: Error) => void): Unsubscribe {
@@ -73,13 +75,33 @@ function subscribeQuery<T>(path: string, childKey: string, onUpdate: (value: T) 
 
 export async function saveMapFeature(user: User, feature: Omit<MapFeature, 'id' | 'updatedAt' | 'createdBy'>) {
   const { database } = requireDb();
-  const target = push(ref(database, 'mapFeatures'));
+  const collectionPath = feature.type === 'vulnerable' ? 'privateMapFeatures' : 'mapFeatures';
+  const target = push(ref(database, collectionPath));
   if (!target.key) throw new Error('Could not create the map item.');
-  await set(target, { ...feature, createdBy: user.uid, updatedAt: realtimeServerTimestamp() });
+  try {
+    await set(target, { ...feature, createdBy: user.uid, updatedAt: realtimeServerTimestamp() });
+  } catch (error) {
+    const code = (error as Error & { code?: string })?.code;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (feature.type === 'vulnerable' && (code === 'PERMISSION_DENIED' || msg.toLowerCase().includes('permission_denied'))) {
+      throw new Error('Cannot save private vulnerable marker until database.rules.json is deployed to Firebase (run: npx firebase-tools login && npx firebase-tools deploy --only database).');
+    }
+    throw error;
+  }
 }
 
-export async function removeMapFeature(_user: User, id: string) {
+export async function removeMapFeature(_user: User, id: string, type?: MapFeature['type']) {
   const { database } = requireDb();
+  if (type === 'vulnerable') {
+    const [privateResult, legacyResult] = await Promise.allSettled([
+      remove(ref(database, `privateMapFeatures/${id}`)),
+      remove(ref(database, `mapFeatures/${id}`)),
+    ]);
+    if (privateResult.status === 'rejected' && legacyResult.status === 'rejected') {
+      throw legacyResult.reason;
+    }
+    return;
+  }
   await remove(ref(database, `mapFeatures/${id}`));
 }
 

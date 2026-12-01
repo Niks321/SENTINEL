@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Link, router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,13 +10,14 @@ import { ScreenHeader } from '../../components/ScreenHeader';
 import { SelectField, type SelectOption } from '../../components/SelectField';
 import { TextField } from '../../components/TextField';
 import { getAuthErrorMessage, register, type CitizenProfile } from '../../lib/authService';
+import { isValidPhPhone, normalizePhPhone } from '../../lib/smsVerificationService';
 import { getBarangays, getMisamisOccidentalCitiesMunicipalities, type GeographicOption } from '../../lib/geographyService';
 import { SupportNeedsOptions } from '../../components/SupportNeedsOptions';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../theme';
 
 const extensionOptions: SelectOption[] = ['', 'Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].map(value => ({ label: value || 'None', value }));
-type RegistrationField = 'lastName' | 'firstName' | 'municipality' | 'barangay' | 'street' | 'email' | 'password' | 'confirmPassword';
+type RegistrationField = 'lastName' | 'firstName' | 'municipality' | 'barangay' | 'street' | 'phone' | 'email' | 'password' | 'confirmPassword';
 type RegistrationErrors = Partial<Record<RegistrationField, string>>;
 
 export default function RegisterScreen() {
@@ -35,11 +36,14 @@ export default function RegisterScreen() {
   const [locationError, setLocationError] = useState('');
   const [street, setStreet] = useState('');
   const [supportNeeds, setSupportNeeds] = useState<string[]>([]);
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fieldErrors, setFieldErrors] = useState<RegistrationErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [createdProfile, setCreatedProfile] = useState<{ fullName: string; email: string; location: string } | null>(null);
   const municipality = municipalities.find(item => item.code === municipalityCode)?.name ?? '';
   const barangay = barangays.find(item => item.code === barangayCode)?.name ?? '';
   const municipalityOptions = municipalities.map(item => ({ label: item.name, value: item.code }));
@@ -106,6 +110,7 @@ export default function RegisterScreen() {
     if (!municipality) errors.municipality = 'Select a city or municipality.';
     if (!barangay) errors.barangay = 'Select a barangay.';
     if (!street.trim()) errors.street = 'This field is required.';
+    if (phone.trim() && !isValidPhPhone(phone)) errors.phone = 'Enter a valid PH mobile number (e.g. 09171234567).';
     if (!emailValue) errors.email = 'This field is required.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) errors.email = 'Enter a valid email address.';
     if (!password) errors.password = 'This field is required.';
@@ -123,7 +128,7 @@ export default function RegisterScreen() {
       nameExtension: nameExtension.trim(),
       fullName,
       email: emailValue,
-      phone: '',
+      phone: phone.trim() ? normalizePhPhone(phone) : '',
       street: street.trim(),
       barangay,
       municipality,
@@ -132,19 +137,64 @@ export default function RegisterScreen() {
     };
 
     setSubmitting(true);
+    setSubmitError('');
     setRegistrationInProgress(true);
     try {
       await register(profile, password);
       setRegistrationInProgress(false);
-      router.replace('/(auth)/login');
-      Alert.alert('Account created', 'You can now sign in with your email and password.');
+      setCreatedProfile({
+        fullName: profile.fullName,
+        email: profile.email,
+        location: `${profile.barangay}, ${profile.municipality}`,
+      });
     } catch (error) {
       setRegistrationInProgress(false);
-      Alert.alert('Unable to create account', getAuthErrorMessage(error));
+      setSubmitError(getAuthErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (createdProfile) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+        <ScrollView contentContainerStyle={styles.successContainer}>
+          <Card style={[styles.successCard, { borderColor: colors.border }]}>
+            <View style={[styles.successBadge, { backgroundColor: colors.successSurface }]}>
+              <MaterialCommunityIcons name="check-decagram" size={44} color={colors.success} />
+            </View>
+            <Text style={[styles.successEyebrow, { color: colors.success }]}>REGISTRATION COMPLETE</Text>
+            <Text style={[styles.successTitle, { color: colors.text }]}>Account created successfully</Text>
+            <Text style={[styles.successSubtitle, { color: colors.muted }]}>
+              Your SENTINEL citizen profile is ready. Sign in to access local emergency alerts, safety map, and distress assistance.
+            </Text>
+
+            <View style={[styles.successSummary, { backgroundColor: colors.background, borderColor: colors.border }]}>
+              <View style={styles.summaryRow}>
+                <MaterialCommunityIcons name="account-outline" size={18} color={colors.primary} />
+                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.fullName}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <MaterialCommunityIcons name="email-outline" size={18} color={colors.primary} />
+                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.email}</Text>
+              </View>
+              <View style={styles.summaryRow}>
+                <MaterialCommunityIcons name="map-marker-outline" size={18} color={colors.secondary} />
+                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.location}</Text>
+              </View>
+            </View>
+
+            <Button
+              title="Continue to Sign In"
+              onPress={() => router.replace('/(auth)/login')}
+              icon={<MaterialCommunityIcons name="login" size={18} color="#FFFFFF" />}
+              style={{ width: '100%' }}
+            />
+          </Card>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
@@ -195,11 +245,38 @@ export default function RegisterScreen() {
             <View style={{ marginBottom: 12 }}><SupportNeedsOptions value={supportNeeds} onChange={setSupportNeeds} /></View>
             <View style={[styles.privacyNote, { backgroundColor: colors.surfaceAlt }]}><MaterialCommunityIcons name="lock-outline" size={15} color={colors.muted} /><Text style={[styles.privacyText, { color: colors.muted }]}>This is private profile information for emergency planning. You can leave it blank or change it later in Edit Profile.</Text></View>
 
+            <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Mobile number (optional)</Text>
+            <TextField
+              label="Philippine mobile number"
+              placeholder="09171234567 or +639171234567"
+              keyboardType="phone-pad"
+              value={phone}
+              error={fieldErrors.phone}
+              onChangeText={value => {
+                setPhone(value);
+                if (!value.trim() || isValidPhPhone(value)) {
+                  setFieldErrors(current => ({ ...current, phone: undefined }));
+                }
+              }}
+            />
+
             <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Account</Text>
             <TextField label="Email address" placeholder="name@example.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" value={email} error={fieldErrors.email} onChangeText={updateEmail} />
+            <View style={[styles.privacyNote, { backgroundColor: colors.blueSurface }]}>
+              <MaterialCommunityIcons name="email-check-outline" size={16} color={colors.primary} />
+              <Text style={[styles.privacyText, { color: colors.text }]}>
+                Firebase will send a real email verification link to this address when you register.
+              </Text>
+            </View>
             <TextField label="Password" placeholder="At least 8 characters" autoComplete="new-password" secureToggle value={password} error={fieldErrors.password} onChangeText={value => { setPassword(value); if (value.length >= 8) setFieldErrors(current => ({ ...current, password: undefined })); if (confirmPassword && value === confirmPassword) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
             <TextField label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" secureToggle value={confirmPassword} error={fieldErrors.confirmPassword} onChangeText={value => { setConfirmPassword(value); if (value && value === password) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
             {!configured && <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>Firebase is not configured. Add project settings to .env before registering.</Text>}
+            {submitError ? (
+              <View style={[styles.submitErrorBox, { backgroundColor: colors.dangerSurface, borderColor: colors.danger }]}>
+                <MaterialCommunityIcons name="alert-circle-outline" size={18} color={colors.danger} />
+                <Text style={[styles.submitErrorText, { color: colors.text }]}>{submitError}</Text>
+              </View>
+            ) : null}
             <Button
               title={submitting ? 'Registering...' : 'Register'}
               onPress={() => void submit()}
@@ -226,5 +303,20 @@ const styles = StyleSheet.create({
   privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, borderRadius: 9, padding: 9, marginBottom: 12 },
   privacyText: { flex: 1, fontSize: 10, lineHeight: 15 },
   locationRetry: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: -8, marginBottom: 8 },
+  smsVerifyBox: { marginTop: -4, marginBottom: 14, gap: 6 },
+  smsNoticeText: { fontSize: 12, lineHeight: 17, fontWeight: '600', marginTop: 4 },
+  smsErrorText: { fontSize: 12, lineHeight: 17, marginTop: 4 },
+  smsVerifiedPill: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 14 },
+  submitErrorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 12 },
+  submitErrorText: { flex: 1, fontSize: 12, lineHeight: 17 },
+  successContainer: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  successCard: { width: '100%', maxWidth: 460, padding: 26, alignItems: 'center', gap: 12 },
+  successBadge: { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  successEyebrow: { fontSize: 11, fontWeight: '900', letterSpacing: 1.1 },
+  successTitle: { fontSize: 22, fontWeight: '800', textAlign: 'center', letterSpacing: -0.4 },
+  successSubtitle: { fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 6 },
+  successSummary: { width: '100%', borderWidth: 1, borderRadius: 14, padding: 14, gap: 10, marginBottom: 8 },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  summaryText: { fontSize: 13, fontWeight: '600', flex: 1 },
   link: { fontSize: 14, textAlign: 'center', fontWeight: '600', padding: 14 },
 });

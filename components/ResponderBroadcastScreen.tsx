@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ResponderHeader } from './ResponderHeader';
 import { useResponderData } from '../hooks/useResponderData';
 import { useAuth } from '../providers/AuthProvider';
 import { clearActiveWarning, clearSafetyBroadcastHistory, isAllClearBroadcast, removeSafetyBroadcast, sendSafetyBroadcast, subscribeActiveWarning, subscribeSafetyBroadcasts, type ActiveWarning, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
+import { buildResponderBroadcastSmsBody, openSmsComposer } from '../lib/smsAlertService';
 import { useTheme } from '../theme';
 
 const warningLevels: { level: WarningLevel; title: string; guidance: string; color: string }[] = [
@@ -202,6 +204,34 @@ export default function ResponderBroadcastScreen() {
       {publishing ? <ActivityIndicator color="#fff" /> : <MaterialCommunityIcons name="send" size={18} color="#fff" />}
       <Text style={styles.publishText}>{publishing ? 'Publishing alert…' : 'Publish public alert'}</Text>
     </Pressable>
+    <Pressable
+      accessibilityRole="button"
+      disabled={!title.trim() || !message.trim()}
+      onPress={() => {
+        const body = buildResponderBroadcastSmsBody({
+          warningLevel,
+          disasterType,
+          title: title.trim(),
+          message: message.trim(),
+        });
+        const firstPhone = citizens.map(c => c.phone).find(p => p && p.trim()) || '';
+        void openSmsComposer(firstPhone, body).catch(err => showFeedback(err instanceof Error ? err.message : 'SMS composer unavailable.', true));
+      }}
+      style={[styles.publishButton, { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.navy, marginTop: 0, opacity: !title.trim() || !message.trim() ? 0.5 : 1 }]}
+    >
+      <MaterialCommunityIcons name="message-alert-outline" size={18} color={colors.navy} />
+      <Text style={[styles.publishText, { color: colors.navy }]}>Send MDRRMO alert via SMS (Offline)</Text>
+    </Pressable>
+    {hasActiveWarning ? (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.push({ pathname: '/(responder)/map', params: { showEvacRoutes: '1' } })}
+        style={[styles.publishButton, { backgroundColor: colors.secondary, marginTop: 0 }]}
+      >
+        <MaterialCommunityIcons name="routes" size={18} color={colors.navy} />
+        <Text style={[styles.publishText, { color: colors.navy }]}>View responder routes to evacuees</Text>
+      </Pressable>
+    ) : null}
   </View>;
 
   return <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]} edges={['top']}>

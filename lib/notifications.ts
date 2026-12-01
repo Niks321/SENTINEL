@@ -1,5 +1,5 @@
 import { isRunningInExpoGo } from 'expo';
-import { Platform } from 'react-native';
+import { Platform, Vibration } from 'react-native';
 
 export const ALERT_CHANNEL_ID = 'sentinel-alerts';
 
@@ -46,15 +46,85 @@ export async function prepareAlertNotifications() {
   if (Platform.OS === 'android') {
     await notifications.setNotificationChannelAsync(ALERT_CHANNEL_ID, {
       name: 'Emergency alerts',
-      description: 'Warnings and announcements from SENTINEL responders',
+      description: 'Critical warnings, evacuation notices, and distress updates from SENTINEL',
       importance: notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 300, 150, 300],
+      vibrationPattern: [0, 500, 200, 500, 200, 500],
       sound: 'amber_alert.mp3',
       enableVibrate: true,
+      enableLights: true,
+      lightColor: '#FF6B35',
+      bypassDnd: true,
+      lockscreenVisibility: notifications.AndroidNotificationVisibility?.PUBLIC,
+      ...(notifications.AndroidAudioUsage
+        ? {
+            audioAttributes: {
+              usage: notifications.AndroidAudioUsage.ALARM,
+              contentType: notifications.AndroidAudioContentType.SONIFICATION,
+            },
+          }
+        : {}),
     });
   }
 
   const current = await notifications.getPermissionsAsync();
-  const permission = current.granted ? current : await notifications.requestPermissionsAsync();
-  return { notifications, granted: permission.granted };
+  if (current.granted) return { notifications, granted: true };
+
+  try {
+    const permission = await notifications.requestPermissionsAsync({
+      ios: {
+        allowAlert: true,
+        allowBadge: true,
+        allowSound: true,
+        allowCriticalAlerts: true,
+      },
+    });
+    return { notifications, granted: permission.granted };
+  } catch {
+    const fallback = await notifications.requestPermissionsAsync();
+    return { notifications, granted: fallback.granted };
+  }
+}
+
+export async function triggerLocalEmergencyNotification(params: {
+  title: string;
+  body: string;
+  data?: Record<string, unknown>;
+}) {
+  if (Platform.OS !== 'web') {
+    try {
+      Vibration.vibrate([0, 450, 200, 450], false);
+    } catch {
+      // Ignore if vibration is unsupported on this device.
+    }
+  }
+  const { notifications, granted } = await prepareAlertNotifications();
+  if (!notifications || !granted) return;
+
+  try {
+    await notifications.scheduleNotificationAsync({
+      content: {
+        title: params.title,
+        body: params.body,
+        sound: 'amber_alert.mp3',
+        priority: notifications.AndroidNotificationPriority.MAX,
+        sticky: false,
+        autoDismiss: true,
+        data: params.data ?? {},
+        ...(Platform.OS === 'ios' ? { interruptionLevel: 'critical' as const } : {}),
+      },
+      trigger: null,
+    });
+  } catch (error) {
+    console.warn('Could not schedule local emergency notification.', error);
+  }
+}
+
+export async function clearDeliveredEmergencyNotifications() {
+  const notifications = await loadNotificationsModule();
+  if (!notifications) return;
+  try {
+    await notifications.dismissAllNotificationsAsync();
+  } catch {
+    // Ignore if unsupported on this platform/build.
+  }
 }

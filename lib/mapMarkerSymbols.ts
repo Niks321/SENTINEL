@@ -5,6 +5,7 @@ export const MAP_MARKER_SYMBOLS: Record<string, string> = {
   police: '\u{1F693}',
   fire: '\u{1F692}',
   mdrrmo: '\u{1F6DF}',
+  hospital: '\u{1F3E5}',
   vulnerable: '\u{1F198}',
   vulnerableOlderAdult: '\u{1F9D3}',
   vulnerableChild: '\u{1F9D2}',

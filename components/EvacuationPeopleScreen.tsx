@@ -4,6 +4,8 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ResponderHeader } from './ResponderHeader';
 import { useResponderData } from '../hooks/useResponderData';
+import { useAuth } from '../providers/AuthProvider';
+import { isAssessmentApiConfigured, requestAiEvacuationPlan, type AiEvacuationPlanResponse } from '../lib/assessmentService';
 import { buildEvacuationAssignments, buildEvacuationPeople, calculateSupportNeedPoints, findRoadEvacuationRoute, formatDistance, formatDuration, type EvacuationAssignment, type RoadEvacuationRoute } from '../lib/evacuationPlanner';
 import { subscribeActiveWarning, type ActiveWarning } from '../lib/responderService';
 import { useTheme } from '../theme';
@@ -32,6 +34,7 @@ export default function EvacuationPeopleScreen() {
   const { colors, spacing } = useTheme();
   const { width } = useWindowDimensions();
   const wide = width >= 1000;
+  const { user } = useAuth();
   const { citizens, statuses, locations, signals, features } = useResponderData();
   const [activeWarning, setActiveWarning] = useState<ActiveWarning | null>(null);
   const [filter, setFilter] = useState<ViewFilter>('priority');
@@ -40,6 +43,7 @@ export default function EvacuationPeopleScreen() {
   const [search, setSearch] = useState('');
   const [routing, setRouting] = useState(false);
   const [routes, setRoutes] = useState<Record<string, RoadEvacuationRoute | null>>({});
+  const [aiPlan, setAiPlan] = useState<AiEvacuationPlanResponse | null>(null);
   const [routeMessage, setRouteMessage] = useState('');
 
   useEffect(() => subscribeActiveWarning(setActiveWarning, error => setRouteMessage(error.message)), []);
@@ -80,24 +84,105 @@ export default function EvacuationPeopleScreen() {
 
   const calculateRoutes = async () => {
     if (routing) return;
+    const shelters = planningFeatures.filter(f => f.type === 'evacuation');
+    const dangerZones = planningFeatures.filter(f => f.type === 'danger');
     const routeCandidates = assignments.filter(person => person.shelter).slice(0, 5);
-    if (!routeCandidates.length) {
+    if (!shelters.length) {
       setRouteMessage('No safe evacuation site is marked. Add an Evacuation marker on the Operations Map, then try again.');
       return;
     }
     setRouting(true);
     setRoutes({});
-    setRouteMessage(`Checking road routes for ${routeCandidates.length} highest-priority located people.`);
+    setAiPlan(null);
+    setRouteMessage(`Generating AI evacuation plan and road routes for ${assignments.length} located people…`);
     try {
-      const results = await Promise.allSettled(routeCandidates.map(async person => [person.id, await findRoadEvacuationRoute(person, planningFeatures)] as const));
+      const roadPromise = Promise.allSettled(
+        routeCandidates.map(async person => [person.id, await findRoadEvacuationRoute(person, planningFeatures)] as const),
+      );
+      let plan: AiEvacuationPlanResponse | null = null;
+      let usedPythonBackend = false;
+
+      if (user && isAssessmentApiConfigured()) {
+        try {
+          plan = await requestAiEvacuationPlan(user, {
+            warning_level: activeLevel,
+            disaster_type: activeWarning?.disasterType || 'General',
+            people: people.map(p => ({
+              id: p.id,
+              name: p.name,
+              latitude: p.latitude,
+              longitude: p.longitude,
+              priority_points: p.priorityPoints,
+              is_distress: p.priority === 'distress' || p.reason.includes('distress'),
+              needs_help: p.reason.includes('needing help'),
+              support_needs: p.supportNeeds,
+            })),
+            shelters: shelters.map(s => ({ id: s.id, name: s.name, latitude: s.latitude, longitude: s.longitude })),
+            danger_zones: dangerZones.map(z => ({
+              id: z.id,
+              name: z.name,
+              warningLevel: z.warningLevel,
+              coordinates: z.coordinates,
+            })),
+          });
+          usedPythonBackend = true;
+        } catch {
+          plan = null;
+        }
+      }
+
+      if (!plan) {
+        plan = {
+          engine: 'local-planner-fallback',
+          warning_level: activeLevel,
+          disaster_type: activeWarning?.disasterType || 'General',
+          summary: `Evacuation plan generated for ${assignments.length} located people (${assignments.filter(a => a.inDangerZone).length} in danger zones).`,
+          assignments: assignments.map((item, idx) => {
+            const joined = item.supportNeeds.join(' ').toLowerCase();
+            const transport = /medical|pregnan/.test(joined)
+              ? 'EMS Ambulance / Medical Escort'
+              : /pwd|disab|mobility/.test(joined)
+                ? 'Wheelchair-Accessible Rescue Van'
+                : 'Priority Evacuation Shuttle';
+            const team = /medical|pregnan/.test(joined) ? 'Health / EMS Team' : 'MDRRMO Evacuation Team';
+            const distM = item.distanceMeters ?? 0;
+            const estMin = item.shelter ? Math.max(2, Math.round((distM / 1000) / 25 * 60)) : null;
+            return {
+              id: item.id,
+              name: item.name,
+              priority_rank: idx + 1,
+              priority_score: item.totalPriorityPoints,
+              priority_reason: item.inDangerZone
+                ? `${item.reason || 'Located'} · Inside active danger zone`
+                : item.reason || 'Shared live location',
+              in_danger_zone: item.inDangerZone,
+              avoids_danger_zones: !item.inDangerZone,
+              shelter_id: item.shelter?.id ?? null,
+              shelter_name: item.shelter?.name ?? null,
+              distance_meters: item.distanceMeters ?? null,
+              estimated_minutes: estMin,
+              transport_mode: transport,
+              assigned_team: team,
+              action_steps: [
+                ...(item.inDangerZone ? ['Immediate extraction required: person is inside an active danger zone.'] : []),
+                ...(item.supportNeeds.length ? [`Prepare support for: ${item.supportNeeds.join(', ')}.`] : []),
+                item.shelter
+                  ? `Route to ${item.shelter.name} (${Math.round(distM)} m, ~${estMin} min) via ${transport}.`
+                  : 'No evacuation center assigned.',
+              ],
+            };
+          }),
+        };
+      }
+
+      const results = await roadPromise;
       const next = Object.fromEntries(results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])) as Record<string, RoadEvacuationRoute | null>;
       setRoutes(next);
+      setAiPlan(plan);
       const count = Object.values(next).filter(Boolean).length;
-      setRouteMessage(count
-        ? `${count} road route${count === 1 ? '' : 's'} found. Confirm current road conditions with local responders before dispatch.`
-        : results.some(result => result.status === 'rejected')
-          ? 'The road routing service could not be reached. Check the connection and retry; nearby center estimates remain available.'
-          : 'No safe road route was found. Check marked shelters and danger areas before dispatch.');
+      setRouteMessage(
+        `${usedPythonBackend ? 'Python AI Planner' : 'Local Planner'}: ${plan.assignments.length} prioritized · ${count} road route${count === 1 ? '' : 's'} calculated. Confirm road conditions before dispatch.`,
+      );
     } catch (error) {
       setRouteMessage(error instanceof Error ? error.message : 'Road routing is unavailable.');
     } finally {
@@ -155,16 +240,38 @@ export default function EvacuationPeopleScreen() {
           <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentPage <= 1} onPress={() => setPage(current => Math.max(1, currentPage - 1))} style={[styles.pageButton, { backgroundColor: colors.background, borderColor: colors.border, opacity: currentPage <= 1 ? 0.45 : 1 }]}><MaterialCommunityIcons name="chevron-left" size={17} color={colors.text} /><Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>Previous</Text></Pressable><Text style={{ color: colors.muted, fontSize: 11 }}>Page {currentPage} of {pageCount} | 5 per page</Text><Pressable accessibilityRole="button" disabled={currentPage >= pageCount} onPress={() => setPage(current => Math.min(pageCount, currentPage + 1))} style={[styles.pageButton, { backgroundColor: colors.background, borderColor: colors.border, opacity: currentPage >= pageCount ? 0.45 : 1 }]}><Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>Next</Text><MaterialCommunityIcons name="chevron-right" size={17} color={colors.text} /></Pressable></View>
         </View>
 
-        <View style={[styles.routePane, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={[styles.routeIcon, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="map-marker-path" size={23} color={colors.primary} /></View>
-          <Text style={[styles.routeTitle, { color: colors.text }]}>Route planning</Text>
-          <Text style={[styles.routeCopy, { color: colors.muted }]}>Calculate road routes to marked evacuation centers for the highest-priority located people.</Text>
+        <View style={[styles.routePane, wide && styles.routePaneWide, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.routeIcon, { backgroundColor: colors.blueSurface }]}><MaterialCommunityIcons name="robot-outline" size={23} color={colors.primary} /></View>
+          <Text style={[styles.routeTitle, { color: colors.text }]}>AI route & evacuation plan</Text>
+          <Text style={[styles.routeCopy, { color: colors.muted }]}>Calculate danger-avoiding road routes and generate a Python AI evacuation dispatch plan for located people.</Text>
           <Pressable accessibilityRole="button" disabled={!assignments.length || routing} onPress={() => void calculateRoutes()} style={[styles.routeButton, { backgroundColor: colors.primary, opacity: !assignments.length || routing ? 0.5 : 1 }]}>
             {routing ? <ActivityIndicator color="#fff" /> : <MaterialCommunityIcons name="routes" size={19} color="#fff" />}
-            <Text style={styles.routeButtonText}>{routing ? 'Calculating routes' : 'Calculate routes'}</Text>
+            <Text style={styles.routeButtonText}>{routing ? 'Calculating AI plan…' : 'Calculate AI routes & plan'}</Text>
           </Pressable>
           {routeMessage ? <Text accessibilityRole="alert" style={[styles.routeMessage, { color: colors.muted }]}>{routeMessage}</Text> : <Text style={[styles.routeFootnote, { color: colors.muted }]}>Road estimates do not include live closures, flood depth or shelter capacity. Confirm with local responders before dispatch.</Text>}
-          {Object.values(routes).some(Boolean) && <View style={[styles.routeResult, { backgroundColor: colors.successSurface }]}><MaterialCommunityIcons name="check-circle-outline" size={17} color={colors.success} /><Text style={[styles.routeResultText, { color: colors.success }]}>{Object.values(routes).filter(Boolean).length} safe route estimates ready</Text></View>}
+          {aiPlan ? (
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <View style={[styles.routeResult, { backgroundColor: colors.successSurface }]}>
+                <MaterialCommunityIcons name="check-circle-outline" size={17} color={colors.success} />
+                <Text style={[styles.routeResultText, { color: colors.success }]}>{aiPlan.summary}</Text>
+              </View>
+              {aiPlan.assignments.slice(0, 5).map(planItem => (
+                <View key={planItem.id} style={[styles.aiPlanCard, { borderColor: planItem.in_danger_zone ? colors.danger : colors.border, backgroundColor: colors.background }]}>
+                  <View style={styles.personTitleRow}>
+                    <Text style={[styles.personName, { color: colors.text }]}>{`#${planItem.priority_rank} ${planItem.name}`}</Text>
+                    <Text style={[styles.points, { color: planItem.in_danger_zone ? colors.danger : colors.primary }]}>{`${planItem.priority_score} pts`}</Text>
+                  </View>
+                  <Text style={[styles.personDetails, { color: colors.muted }]}>{`Why priority: ${planItem.priority_reason}`}</Text>
+                  <Text style={[styles.personDetails, { color: colors.primary, fontWeight: '700' }]}>
+                    {`${planItem.transport_mode} · ${planItem.assigned_team}`}
+                  </Text>
+                  {planItem.action_steps.map((step, stepIdx) => (
+                    <Text key={stepIdx} style={[styles.personDetails, { color: colors.muted }]}>{`• ${step}`}</Text>
+                  ))}
+                </View>
+              ))}
+            </View>
+          ) : null}
         </View>
       </View>
     </ScrollView>
@@ -181,7 +288,11 @@ function AssignmentRow({ person, index, route, colors }: { person: EvacuationAss
     <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
       <View style={styles.personTitleRow}><Text numberOfLines={1} style={[styles.personName, { color: colors.text }]}>{person.name}</Text><Text style={[styles.points, { color: accent }]}>{person.totalPriorityPoints} pts</Text></View>
       <View style={styles.tagRow}>
-        <View style={[styles.tag, { backgroundColor: person.inDangerZone ? colors.danger : colors.blueSurface }]}><Text style={[styles.tagText, { color: person.inDangerZone ? '#fff' : colors.primary }]}>{person.inDangerZone ? 'DANGER ZONE' : person.priority === 'other' ? 'LOCATED' : 'PRIORITY'}</Text></View>
+        <View style={[styles.tag, { backgroundColor: person.inDangerZone ? colors.danger : person.nearDangerZone ? colors.warningSurface : colors.blueSurface }]}>
+          <Text style={[styles.tagText, { color: person.inDangerZone ? '#fff' : person.nearDangerZone ? colors.warning : colors.primary }]}>
+            {person.inDangerZone ? 'DANGER ZONE' : person.nearDangerZone ? 'NEAR DANGER' : person.priority === 'other' ? 'LOCATED' : 'PRIORITY'}
+          </Text>
+        </View>
         {person.source === 'map_marker' && <View style={[styles.tag, { backgroundColor: colors.secondarySurface }]}><Text style={[styles.tagText, { color: '#785000' }]}>MAP MARKER</Text></View>}
       </View>
       <Text style={[styles.personDetails, { color: colors.muted }]}>{person.reason || 'Shared location'}</Text>
@@ -203,5 +314,5 @@ const styles = StyleSheet.create({
   searchField: { minHeight: 48, borderWidth: 1, borderRadius: 9, marginHorizontal: 14, marginTop: 14, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 10 }, filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 14, paddingBottom: 12 }, filterButton: { minHeight: 42, flexGrow: 1, flexBasis: 100, borderWidth: 1, borderRadius: 8, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, filterText: { fontSize: 12, fontWeight: '700' }, filterCount: { fontSize: 11, fontWeight: '700' }, peopleList: { paddingHorizontal: 14, paddingBottom: 14, gap: 8 },
   personRow: { minHeight: 112, borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 11 }, personIndex: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' }, indexText: { fontSize: 13, fontWeight: '800' }, personTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 }, personName: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '700' }, points: { fontSize: 12, fontWeight: '800' }, tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 }, tag: { borderRadius: 4, paddingHorizontal: 6, paddingVertical: 3 }, tagText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.45 }, personDetails: { fontSize: 12, lineHeight: 17 }, destinationRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5 }, destination: { flex: 1, fontSize: 12, fontWeight: '600', lineHeight: 17 },
   followUpRow: { minHeight: 78, borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 }, priorityIcon: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' }, emptyRoster: { minHeight: 150, alignItems: 'center', justifyContent: 'center', gap: 9, padding: 20 }, emptyText: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
-  routePane: { width: '100%', borderWidth: 1, borderRadius: 12, padding: 17, gap: 10 }, routeIcon: { width: 43, height: 43, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, routeTitle: { fontSize: 16, fontWeight: '800' }, routeCopy: { fontSize: 13, lineHeight: 19 }, routeButton: { minHeight: 47, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, routeButtonText: { color: '#fff', fontSize: 13, fontWeight: '700' }, routeMessage: { fontSize: 12, lineHeight: 18 }, routeFootnote: { fontSize: 11, lineHeight: 16 }, routeResult: { minHeight: 38, borderRadius: 7, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 7 }, routeResultText: { fontSize: 11, fontWeight: '700' },
+  routePane: { width: '100%', borderWidth: 1, borderRadius: 12, padding: 17, gap: 10 }, routePaneWide: { width: 390, flexShrink: 0 }, aiPlanCard: { borderWidth: 1, borderRadius: 10, padding: 10, gap: 3 }, routeIcon: { width: 43, height: 43, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, routeTitle: { fontSize: 16, fontWeight: '800' }, routeCopy: { fontSize: 13, lineHeight: 19 }, routeButton: { minHeight: 47, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, routeButtonText: { color: '#fff', fontSize: 13, fontWeight: '700' }, routeMessage: { fontSize: 12, lineHeight: 18 }, routeFootnote: { fontSize: 11, lineHeight: 16 }, routeResult: { minHeight: 38, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 7 }, routeResultText: { fontSize: 11, fontWeight: '700', flex: 1 },
 });

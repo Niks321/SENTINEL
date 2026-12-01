@@ -14,9 +14,12 @@ const citizenLegend: Legend[] = [
   { label: 'Orange warning zone · prepare to evacuate', icon: 'alert-outline', color: '#EF7D22' },
   { label: 'Red warning zone · evacuate', icon: 'alert-outline', color: '#D32F2F' },
   { label: 'Evacuation center', icon: 'home-group', color: '#1F4E9C', symbol: MAP_MARKER_SYMBOLS.evacuation },
-  { label: 'Police', icon: 'police-station', color: '#1769AA', symbol: MAP_MARKER_SYMBOLS.police },
+  { label: 'Police station', icon: 'police-station', color: '#1769AA', symbol: MAP_MARKER_SYMBOLS.police },
   { label: 'Fire station', icon: 'fire-truck', color: '#E06A2D', symbol: MAP_MARKER_SYMBOLS.fire },
-  { label: 'MDRRMO', icon: 'lifebuoy', color: '#2E7D4F', symbol: MAP_MARKER_SYMBOLS.mdrrmo },
+  { label: 'Hospital / medical facility', icon: 'hospital-building', color: '#0E7490', symbol: MAP_MARKER_SYMBOLS.hospital },
+  { label: 'MDRRMO / response station', icon: 'lifebuoy', color: '#2E7D4F', symbol: MAP_MARKER_SYMBOLS.mdrrmo },
+];
+const vulnerableLegend: Legend[] = [
   { label: 'Older adult / senior', icon: 'account-alert-outline', color: '#7B4EA3', symbol: MAP_MARKER_SYMBOLS.vulnerableOlderAdult },
   { label: 'Child / infant', icon: 'account-alert-outline', color: '#7B4EA3', symbol: MAP_MARKER_SYMBOLS.vulnerableChild },
   { label: 'Person with disability / mobility need', icon: 'account-alert-outline', color: '#7B4EA3', symbol: MAP_MARKER_SYMBOLS.vulnerableDisability },
@@ -24,9 +27,8 @@ const citizenLegend: Legend[] = [
   { label: 'Medical assistance', icon: 'account-alert-outline', color: '#7B4EA3', symbol: MAP_MARKER_SYMBOLS.vulnerableMedical },
 ];
 const responderLegend: Legend[] = [
-  ...citizenLegend.slice(1, 5),
-  ...citizenLegend.slice(6, 9),
-  ...citizenLegend.slice(9),
+  ...citizenLegend.slice(1),
+  ...vulnerableLegend,
   { label: 'Citizen sharing location', icon: 'map-marker-account-outline', color: '#14213D', symbol: MAP_MARKER_SYMBOLS.citizen },
   { label: 'Distress signal', icon: 'alarm-light-outline', color: '#D32F2F', symbol: MAP_MARKER_SYMBOLS.distress },
   { label: 'Drawn response route', icon: 'routes', color: '#1F4E9C', symbol: MAP_MARKER_SYMBOLS.route },

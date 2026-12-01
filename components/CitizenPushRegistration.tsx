@@ -1,14 +1,14 @@
 import Constants from 'expo-constants';
-import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
 import { onValue, ref, serverTimestamp, set, type Database, type Unsubscribe } from 'firebase/database';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Linking, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { isRealtimeDatabaseConfigured, realtimeDb } from '../lib/firebase';
 import { deviceAlertAuth, deviceAlertDatabase } from '../lib/deviceAlertSession';
-import { prepareAlertNotifications } from '../lib/notifications';
+import { clearDeliveredEmergencyNotifications, prepareAlertNotifications, triggerLocalEmergencyNotification } from '../lib/notifications';
 import { isAllClearBroadcast, isEvacuationRouteTrigger } from '../lib/responderService';
 import type { SafetyBroadcast, WarningLevel } from '../lib/responderService';
 import { useAuth } from '../providers/AuthProvider';
@@ -28,7 +28,7 @@ function reportBroadcastListenerError(error: Error) {
 export function CitizenPushRegistration() {
   const { user, loading: authLoading, responderAuthorized } = useAuth();
   const { colors } = useTheme();
-  const player = useAudioPlayer(require('../assets/sounds/amber_alert.mp3'));
+  const playerRef = useRef<AudioPlayer | null>(null);
   const [alertQueue, setAlertQueue] = useState<CitizenAlert[]>([]);
   const alert = alertQueue[0] ?? null;
   const seenBroadcasts = useRef<Set<string> | null>(null);
@@ -37,22 +37,64 @@ export function CitizenPushRegistration() {
   const soundGeneration = useRef(0);
   const soundActive = useRef(false);
 
-  // Async audio setup can finish after Fast Refresh or an auth-driven unmount.
-  // Invalidate pending work before useAudioPlayer releases its native player.
+  const getPlayer = useCallback(() => {
+    if (!playerRef.current) {
+      const created = createAudioPlayer(require('../assets/sounds/amber_alert.mp3'));
+      created.volume = 1.0;
+      playerRef.current = created;
+    }
+    return playerRef.current;
+  }, []);
+
   useEffect(() => () => {
     soundGeneration.current += 1;
     soundActive.current = false;
+    try {
+      playerRef.current?.remove();
+    } catch {
+      // Ignore if native player is already released.
+    }
+    playerRef.current = null;
   }, []);
 
   const enqueueAlert = useCallback((next: CitizenAlert) => {
     if (seenAlertIds.current.has(next.id)) return;
     seenAlertIds.current.add(next.id);
     setAlertQueue(queue => queue.some(item => item.id === next.id) ? queue : [...queue, next]);
+
+    if (!next.allClear) {
+      void triggerLocalEmergencyNotification({
+        title: next.title,
+        body: next.message,
+        data: {
+          kind: 'broadcast',
+          broadcastId: next.id.replace('broadcast:', ''),
+          category: next.category,
+          warningLevel: next.warningLevel ?? 'yellow',
+          routeTrigger: Boolean(next.routeTrigger),
+        },
+      });
+      if (Platform.OS !== 'web') {
+        try {
+          Vibration.vibrate([0, 500, 250, 500], true);
+        } catch {
+          // Ignore if vibration is unavailable on device.
+        }
+      }
+    }
+
     const generation = ++soundGeneration.current;
     void (async () => {
       try {
-        await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'mixWithOthers' });
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          interruptionMode: 'duckOthers',
+          shouldRouteThroughEarpiece: false,
+        });
         if (generation !== soundGeneration.current) return;
+        const player = getPlayer();
+        player.volume = 1.0;
+        player.loop = !next.allClear;
         await player.seekTo(0);
         if (generation !== soundGeneration.current) return;
         player.play();
@@ -62,20 +104,32 @@ export function CitizenPushRegistration() {
         if (generation === soundGeneration.current) console.warn('Could not play the SENTINEL alert sound.', error);
       }
     })();
-  }, [player]);
+  }, [getPlayer]);
   const stopAlertSound = useCallback(() => {
     soundGeneration.current += 1;
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.cancel();
+      } catch {
+        // Ignore if vibration is unavailable.
+      }
+    }
     if (!soundActive.current) return;
     soundActive.current = false;
     try {
-      player.pause();
+      const player = playerRef.current;
+      if (player) {
+        player.loop = false;
+        player.pause();
+      }
     } catch (error) {
       console.warn('Could not stop the SENTINEL alert sound.', error);
     }
-  }, [player]);
+  }, []);
 
   const dismissAlert = () => {
     stopAlertSound();
+    void clearDeliveredEmergencyNotifications();
     setAlertQueue(queue => queue.slice(1));
   };
 
@@ -166,7 +220,7 @@ export function CitizenPushRegistration() {
         soundGeneration.current += 1;
         if (soundActive.current) {
           soundActive.current = false;
-          try { player.pause(); } catch { /* The audio hook may already be releasing its native player. */ }
+          try { playerRef.current?.pause(); } catch { /* The audio player may already be releasing. */ }
         }
         stopBroadcast?.();
         responseSub?.remove();
@@ -207,36 +261,97 @@ export function CitizenPushRegistration() {
       soundGeneration.current += 1;
       if (soundActive.current) {
         soundActive.current = false;
-        try { player.pause(); } catch { /* The audio hook may already be releasing its native player. */ }
+        try { playerRef.current?.pause(); } catch { /* The audio player may already be releasing. */ }
       }
       stopBroadcast?.();
       responseSub?.remove();
       stopAuth();
     };
-  }, [user, authLoading, responderAuthorized, player, enqueueAlert]);
+  }, [user, authLoading, responderAuthorized, enqueueAlert]);
+
+  useEffect(() => {
+    if (!alert || alert.allClear) return;
+    const ensureLooping = setInterval(() => {
+      try {
+        const player = playerRef.current;
+        if (player && !player.playing) {
+          player.volume = 1.0;
+          player.loop = true;
+          void player.seekTo(0).then(() => { player.play(); }).catch(() => undefined);
+        }
+      } catch {
+        // Ignore if player is releasing.
+      }
+    }, 2000);
+    return () => clearInterval(ensureLooping);
+  }, [alert]);
 
   const alertColor = alert?.allClear ? colors.success : alert?.warningLevel ? warningColors[alert.warningLevel] : colors.danger;
-  return <Modal visible={Boolean(alert)} transparent animationType="fade" statusBarTranslucent onRequestClose={dismissAlert}>
-    <View style={styles.backdrop} onTouchStart={stopAlertSound}>
-      <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <View style={[styles.alertIcon, { backgroundColor: `${alertColor}20` }]}><MaterialCommunityIcons name={alert?.allClear ? 'check-decagram-outline' : 'alarm-light'} size={26} color={alertColor} /></View>
-        <Text style={[styles.eyebrow, { color: alertColor }]}>{alert?.allClear ? 'ALL CLEAR · ' : alert?.routeTrigger ? 'EVACUATION ROUTE REQUEST · ' : alert?.warningLevel ? `${alert.warningLevel.toUpperCase()} WARNING · ` : ''}{alert?.category.toUpperCase()} · SENTINEL NOTICE</Text>
-        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{alert?.title}</Text>
-        <Text style={[styles.message, { color: colors.text }]}>{alert?.message}</Text>
-        {!alert?.allClear && (alert?.routeTrigger || alert?.warningLevel === 'red') && <Pressable accessibilityRole="button" onPress={() => { const id = alert?.id.replace('broadcast:', '') ?? String(Date.now()); dismissAlert(); router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: id } }); }} style={[styles.dismiss, styles.openMap, { borderColor: alertColor }]}><MaterialCommunityIcons name="map-marker-path" size={18} color={alertColor} /><Text style={[styles.dismissText, { color: alertColor }]}>Open evacuation map</Text></Pressable>}
-        <Pressable accessibilityRole="button" onPress={dismissAlert} style={[styles.dismiss, { backgroundColor: alertColor }]}><Text style={styles.dismissText}>{alert?.routeTrigger || alert?.warningLevel === 'red' ? 'Dismiss alert' : 'I understand'}</Text></Pressable>
+  const isCritical = !alert?.allClear && (alert?.warningLevel === 'red' || alert?.warningLevel === 'orange' || alert?.routeTrigger);
+  return <Modal visible={Boolean(alert)} transparent animationType="fade" statusBarTranslucent onRequestClose={() => { if (alert?.allClear) dismissAlert(); }}>
+    <View style={styles.backdrop}>
+      <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.surface, borderColor: alertColor }]}>
+        <View style={[styles.alertBanner, { backgroundColor: alertColor }]}>
+          <MaterialCommunityIcons name={alert?.allClear ? 'check-decagram-outline' : 'alarm-light'} size={20} color="#FFFFFF" />
+          <Text style={styles.alertBannerText}>
+            {alert?.allClear ? 'ALL CLEAR · OFFICIAL NOTICE' : isCritical ? 'CRITICAL EMERGENCY ALERT' : 'SENTINEL SAFETY ALERT'}
+          </Text>
+        </View>
+        <View style={styles.dialogBody}>
+          <View style={[styles.alertIcon, { backgroundColor: `${alertColor}18` }]}>
+            <MaterialCommunityIcons name={alert?.allClear ? 'check-decagram-outline' : 'alarm-light'} size={28} color={alertColor} />
+          </View>
+          <Text style={[styles.eyebrow, { color: alertColor }]}>
+            {alert?.allClear ? 'ALL CLEAR · ' : alert?.routeTrigger ? 'EVACUATION ROUTE · ' : alert?.warningLevel ? `${alert.warningLevel.toUpperCase()} WARNING · ` : ''}
+            {alert?.category.toUpperCase()}
+          </Text>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{alert?.title}</Text>
+          <Text style={[styles.message, { color: colors.text }]}>{alert?.message}</Text>
+          {!alert?.allClear && (alert?.routeTrigger || alert?.warningLevel === 'red') && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const id = alert?.id.replace('broadcast:', '') ?? String(Date.now());
+                dismissAlert();
+                router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: id } });
+              }}
+              style={[styles.dismiss, styles.openMap, { borderColor: alertColor }]}
+            >
+              <MaterialCommunityIcons name="map-marker-path" size={18} color={alertColor} />
+              <Text style={[styles.dismissText, { color: alertColor }]}>Open evacuation map</Text>
+            </Pressable>
+          )}
+          {isCritical && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { void Linking.openURL('tel:911'); }}
+              style={[styles.dismiss, styles.openMap, { borderColor: colors.navy }]}
+            >
+              <MaterialCommunityIcons name="phone-alert-outline" size={18} color={colors.navy} />
+              <Text style={[styles.dismissText, { color: colors.navy }]}>Call 911 emergency</Text>
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" onPress={dismissAlert} style={[styles.dismiss, { backgroundColor: alertColor }]}>
+            <MaterialCommunityIcons name="volume-off" size={18} color="#FFFFFF" />
+            <Text style={styles.dismissText}>{alert?.allClear ? 'Dismiss notice' : 'Silence & Acknowledge'}</Text>
+          </Pressable>
+        </View>
       </View>
     </View>
   </Modal>;
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: '#07111BCC', justifyContent: 'center', alignItems: 'center', padding: 22 },
-  dialog: { width: '100%', maxWidth: 480, borderRadius: 20, borderWidth: 1, padding: 22, alignItems: 'center', elevation: 20 },
-  alertIcon: { width: 58, height: 58, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
-  eyebrow: { fontSize: 10, fontWeight: '900', letterSpacing: 1.2, textAlign: 'center' },
+  backdrop: { flex: 1, backgroundColor: '#07111BD9', justifyContent: 'center', alignItems: 'center', padding: 20 },
+  dialog: { width: '100%', maxWidth: 460, borderRadius: 20, borderWidth: 2, overflow: 'hidden', elevation: 24 },
+  alertBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 16 },
+  alertBannerText: { color: '#FFFFFF', fontSize: 12, fontWeight: '900', letterSpacing: 1.1 },
+  dialogBody: { padding: 22, alignItems: 'center' },
+  alertIcon: { width: 56, height: 56, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
+  eyebrow: { fontSize: 11, fontWeight: '800', letterSpacing: 1, textAlign: 'center' },
   title: { fontSize: 20, lineHeight: 26, fontWeight: '800', textAlign: 'center', marginTop: 8 },
-  message: { fontSize: 15, lineHeight: 23, textAlign: 'center', marginTop: 12, marginBottom: 22 },
-  dismiss: { minHeight: 48, minWidth: 160, borderRadius: 12, paddingHorizontal: 22, justifyContent: 'center', alignItems: 'center' }, openMap: { borderWidth: 1, backgroundColor: 'transparent', flexDirection: 'row', gap: 7, marginBottom: 8 },
+  message: { fontSize: 15, lineHeight: 22, textAlign: 'center', marginTop: 10, marginBottom: 20 },
+  dismiss: { width: '100%', minHeight: 48, borderRadius: 12, paddingHorizontal: 20, flexDirection: 'row', gap: 8, justifyContent: 'center', alignItems: 'center' },
+  openMap: { borderWidth: 1.5, backgroundColor: 'transparent', marginBottom: 10 },
   dismissText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
 });

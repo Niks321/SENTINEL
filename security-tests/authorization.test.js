@@ -12,6 +12,7 @@ const {
   doc,
   getDoc,
   serverTimestamp,
+  setDoc,
 } = require('firebase/firestore');
 const { get, ref, set } = require('firebase/database');
 
@@ -73,10 +74,20 @@ async function run() {
     type: 'danger', name: 'Test hazard', latitude: 8, longitude: 123,
     updatedAt: 1, createdBy: 'responder',
   }));
+  await assertSucceeds(set(ref(responder.database(), 'privateMapFeatures/test-vulnerable'), {
+    type: 'vulnerable', name: 'Senior citizen marker', latitude: 8, longitude: 123,
+    updatedAt: 1, createdBy: 'responder',
+  }));
+  await assertSucceeds(get(ref(responder.database(), 'privateMapFeatures')));
+  await assertFails(set(ref(responder.database(), 'mapFeatures/bad-vulnerable'), {
+    type: 'vulnerable', name: 'Leaked vulnerable marker', latitude: 8, longitude: 123,
+    updatedAt: 1, createdBy: 'responder',
+  }));
 
   for (const context of [citizen, unverified, unauthorized, anonymous]) {
     await assertFails(getDoc(doc(context.firestore(), 'users', 'another-citizen')));
     await assertFails(get(ref(context.database(), 'distressSignals')));
+    await assertFails(get(ref(context.database(), 'privateMapFeatures')));
     await assertFails(set(ref(context.database(), 'mapFeatures/unauthorized-feature'), {
       type: 'danger', name: 'Unauthorized hazard', latitude: 8, longitude: 123,
       updatedAt: 1, createdBy: 'unauthorized-test-user',

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useIsFocused } from 'expo-router';
+import { useIsFocused, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapCanvas from '../../components/MapCanvas';
 import { Card } from '../../components/Card';
@@ -14,7 +14,7 @@ import { removeMapFeature, saveMapFeature, subscribeActiveWarning, updateDistres
 import type { MapOverlay } from '../../lib/mapTypes';
 import { useTheme } from '../../theme';
 import { getVulnerableMarkerSymbol, MAP_MARKER_SYMBOLS } from '../../lib/mapMarkerSymbols';
-import { buildEvacuationAssignments, buildEvacuationPeople, findRoadEvacuationRoute, formatDistance, formatDuration, type RoadEvacuationRoute } from '../../lib/evacuationPlanner';
+import { buildEvacuationAssignments, buildEvacuationPeople, findRoadApproachRoute, findRoadEvacuationRoute, formatDistance, formatDuration, type RoadApproachRoute, type RoadEvacuationRoute } from '../../lib/evacuationPlanner';
 
 type FeatureType = MapFeature['type'];
 type MapCategory = 'all' | 'pwd' | 'senior' | 'pregnant' | 'children' | 'medical' | 'evacuation' | 'danger' | 'stations';
@@ -39,13 +39,14 @@ function matchesMapFeature(feature: MapFeature, category: MapCategory, search: s
   if (search.trim() && !text.includes(search.trim().toLowerCase())) return false;
   if (category === 'all') return true;
   if (category === 'evacuation' || category === 'danger') return feature.type === category;
-  if (category === 'stations') return ['police', 'fire', 'mdrrmo'].includes(feature.type);
+  if (category === 'stations') return ['police', 'fire', 'mdrrmo', 'hospital'].includes(feature.type);
   return feature.type === 'vulnerable' && categoryMatches(category, text);
 }
 const markerTools: { type: FeatureType; label: string; icon: keyof typeof MaterialCommunityIcons.glyphMap }[] = [
   { type: 'evacuation', label: 'Evacuation', icon: 'home-group' },
   { type: 'police', label: 'Police', icon: 'police-station' },
   { type: 'fire', label: 'Fire station', icon: 'fire-truck' },
+  { type: 'hospital', label: 'Hospital', icon: 'hospital-building' },
   { type: 'mdrrmo', label: 'MDRRMO', icon: 'lifebuoy' },
   { type: 'vulnerable', label: 'Vulnerable person', icon: 'account-alert-outline' },
 ];
@@ -57,6 +58,7 @@ function distanceLabel(feature: MapFeature) {
 
 export default function ResponderMapScreen() {
   const isFocused = useIsFocused();
+  const { focusSignalId, showEvacRoutes } = useLocalSearchParams<{ focusSignalId?: string; showEvacRoutes?: string }>();
   const { colors, spacing } = useTheme();
   const { width, height } = useWindowDimensions();
   const { user } = useAuth();
@@ -72,6 +74,7 @@ export default function ResponderMapScreen() {
   const [vulnerableCategory, setVulnerableCategory] = useState(vulnerableCategories[0]);
   const [showVulnerableCategories, setShowVulnerableCategories] = useState(false);
   const [roadRoutes, setRoadRoutes] = useState<Record<string, RoadEvacuationRoute | null>>({});
+  const [approachRoutes, setApproachRoutes] = useState<Record<string, RoadApproachRoute | null>>({});
   const [routingId, setRoutingId] = useState('');
   const [routeStart, setRouteStart] = useState<Point | null>(null);
   const [saving, setSaving] = useState(false);
@@ -116,23 +119,88 @@ export default function ResponderMapScreen() {
     catch (error) { console.warn('Could not subscribe to active map warnings.', error); return undefined; }
   }, []);
 
+  useEffect(() => {
+    if (showEvacRoutes !== '1' || !evacuationAssignments.length) return;
+    let cancelled = false;
+    const targets = evacuationAssignments.slice(0, 5);
+    void Promise.allSettled(targets.map(async assignment => {
+      const [shelterRoute, responderApproach] = await Promise.all([
+        assignment.shelter ? findRoadEvacuationRoute(assignment, displayFeatures).catch(() => null) : Promise.resolve(null),
+        location
+          ? findRoadApproachRoute(
+              { latitude: location.coords.latitude, longitude: location.coords.longitude },
+              { latitude: assignment.latitude, longitude: assignment.longitude },
+              displayFeatures,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      return { id: assignment.id, shelterRoute, responderApproach };
+    })).then(results => {
+      if (cancelled) return;
+      const nextRoad: Record<string, RoadEvacuationRoute | null> = {};
+      const nextApproach: Record<string, RoadApproachRoute | null> = {};
+      results.forEach(res => {
+        if (res.status !== 'fulfilled') return;
+        if (res.value.shelterRoute) nextRoad[res.value.id] = res.value.shelterRoute;
+        if (res.value.responderApproach) nextApproach[res.value.id] = res.value.responderApproach;
+      });
+      setShowEvacuationPlan(true);
+      setShowOperations(true);
+      setRoadRoutes(prev => ({ ...prev, ...nextRoad }));
+      setApproachRoutes(prev => ({ ...prev, ...nextApproach }));
+      setMapMessage(`Loaded responder & evacuation routes for ${targets.length} prioritized evacuees.`);
+    });
+    return () => { cancelled = true; };
+  }, [showEvacRoutes, evacuationAssignments, displayFeatures, location]);
+
   const overlays = useMemo<MapOverlay[]>(() => [
     ...displayFeatures.filter(feature => matchesMapFeature(feature, mapCategory, mapSearch)).map(feature => ({ ...feature, type: feature.type })),
-    ...(showEvacuationPlan ? evacuationAssignments.flatMap(assignment => { const routed = roadRoutes[assignment.id]; return routed ? [{ id: `evac-route-${assignment.id}`, type: 'route', name: `Road route - ${assignment.name}`, latitude: assignment.latitude, longitude: assignment.longitude, coordinates: routed.coordinates, destinationName: routed.shelter.name, destinationLatitude: routed.shelter.latitude, destinationLongitude: routed.shelter.longitude, description: `${formatDistance(routed.distanceMeters)} - ${formatDuration(routed.durationSeconds)}. Check current local conditions.` }] : []; }) : []),
-    ...signals.filter(signal => signal.status !== 'resolved' && mapCategory === 'all' && (!mapSearch.trim() || `${signal.name} ${signal.status}`.toLowerCase().includes(mapSearch.trim().toLowerCase()))).map(signal => ({ id: signal.signalId, type: 'distress', name: `Distress: ${signal.name}`, latitude: signal.latitude, longitude: signal.longitude, radiusMeters: signal.radiusMeters, description: signal.status })),
+    ...(showEvacuationPlan ? evacuationAssignments.flatMap(assignment => {
+      const routed = roadRoutes[assignment.id];
+      const approach = approachRoutes[assignment.id];
+      return [
+        ...(approach ? [{ id: `responder-approach-${assignment.id}`, type: 'route', name: `Responder route to ${assignment.name}`, latitude: approach.coordinates[0]?.latitude ?? assignment.latitude, longitude: approach.coordinates[0]?.longitude ?? assignment.longitude, coordinates: approach.coordinates, destinationName: assignment.name, destinationLatitude: assignment.latitude, destinationLongitude: assignment.longitude, description: `Responder approach · ${formatDistance(approach.distanceMeters)} · ${formatDuration(approach.durationSeconds)}` }] : []),
+        ...(routed ? [{ id: `evac-route-${assignment.id}`, type: 'route', name: `Evacuation route - ${assignment.name}`, latitude: assignment.latitude, longitude: assignment.longitude, coordinates: routed.coordinates, destinationName: routed.shelter.name, destinationLatitude: routed.shelter.latitude, destinationLongitude: routed.shelter.longitude, description: `${formatDistance(routed.distanceMeters)} - ${formatDuration(routed.durationSeconds)}. Check current local conditions.` }] : []),
+      ];
+    }) : []),
+    ...signals.filter(signal => signal.status !== 'resolved' && mapCategory === 'all' && (!mapSearch.trim() || `${signal.name} ${signal.status}`.toLowerCase().includes(mapSearch.trim().toLowerCase()))).map(signal => {
+      const citizen = citizens.find(c => c.uid === signal.userId);
+      const displayName = citizen?.fullName || signal.name || signal.email || `Citizen ${signal.userId.slice(0, 6)}`;
+      return {
+        id: signal.signalId,
+        type: 'distress',
+        name: displayName,
+        latitude: signal.latitude,
+        longitude: signal.longitude,
+        radiusMeters: signal.radiusMeters,
+        description: `Distress (${signal.needType || 'General emergency'}) · Status: ${signal.status.replace('_', ' ')}${signal.details ? ` · ${signal.details}` : ''}`,
+      };
+    }),
     ...Object.entries(locations).flatMap(([uid, point]) => {
       const vulnerable = vulnerableCitizenIds.has(uid);
       if (vulnerable && !showVulnerable) return [];
+      const citizen = citizens.find(c => c.uid === uid);
       const needs = citizenNeedsById.get(uid) ?? [];
       if (mapCategory !== 'all' && !(vulnerable && categoryMatches(mapCategory, needs.join(' ')))) return [];
-      if (mapSearch.trim() && !`${citizens.find(citizen => citizen.uid === uid)?.fullName ?? ''} ${needs.join(' ')}`.toLowerCase().includes(mapSearch.trim().toLowerCase())) return [];
-      const accuracy = point.accuracy == null ? 'Accuracy unavailable' : `Approx. ${Math.round(point.accuracy)} m GPS accuracy`;
-      return [{ id: `citizen-${uid}`, type: vulnerable ? 'vulnerable' : 'citizen', name: vulnerable ? `Assistance needed · ${needs.join(', ') || 'profile support'}` : 'Sharing live location', latitude: point.latitude, longitude: point.longitude, description: vulnerable ? `${needs.join(', ')} · ${accuracy}` : accuracy }];
+      const displayName = citizen?.fullName || citizen?.email || `Citizen ${uid.slice(0, 6)}`;
+      if (mapSearch.trim() && !`${displayName} ${needs.join(' ')}`.toLowerCase().includes(mapSearch.trim().toLowerCase())) return [];
+      const citizenStatus = statuses[uid]?.status?.replace('_', ' ') ?? 'unknown';
+      const accuracy = point.accuracy == null ? 'Accuracy unavailable' : `±${Math.round(point.accuracy)} m GPS`;
+      return [{
+        id: `citizen-${uid}`,
+        type: vulnerable ? 'vulnerable' : 'citizen',
+        name: displayName,
+        latitude: point.latitude,
+        longitude: point.longitude,
+        description: vulnerable
+          ? `Assistance: ${needs.join(', ') || 'profile support'} · Status: ${citizenStatus} · ${accuracy}`
+          : `Live location · Status: ${citizenStatus} · ${accuracy}`,
+      }];
     }),
     ...(routeStart ? [{ id: 'route-start-preview', type: 'route', name: 'Route in progress', latitude: routeStart.latitude, longitude: routeStart.longitude, coordinates: [routeStart, ...drawnPoints] }] : []),
     ...(mode === 'danger' && drawnPoints.length ? [{ id: 'danger-draft', type: 'danger', name: 'Danger area draft', latitude: drawnPoints[0].latitude, longitude: drawnPoints[0].longitude, warningLevel, coordinates: drawnPoints }] : []),
     ...((mode === 'danger' || mode === 'route') ? drawnPoints.map((point, index) => ({ id: `drawing-point-${index}`, type: 'draw-point', name: `Drawing point ${index + 1}`, latitude: point.latitude, longitude: point.longitude, pointNumber: index + 1 })) : []),
-  ], [displayFeatures, signals, locations, vulnerableCitizenIds, citizenNeedsById, showVulnerable, routeStart, drawnPoints, mode, showEvacuationPlan, evacuationAssignments, roadRoutes, warningLevel, mapCategory, mapSearch, citizens]);
+  ], [displayFeatures, signals, locations, statuses, vulnerableCitizenIds, citizenNeedsById, showVulnerable, routeStart, drawnPoints, mode, showEvacuationPlan, evacuationAssignments, roadRoutes, approachRoutes, warningLevel, mapCategory, mapSearch, citizens]);
   const vulnerableSharingCount = Object.keys(locations).filter(uid => vulnerableCitizenIds.has(uid)).length;
   const saveAtPoint = async (point: Point, coordinates?: Point[]) => {
     if (!user || saving) return;
@@ -170,8 +238,18 @@ export default function ResponderMapScreen() {
     setRoutingId(assignment.id);
     setMapMessage(`Finding a road-network route for ${assignment.name}...`);
     try {
-      const route = await findRoadEvacuationRoute(assignment, displayFeatures);
+      const [route, approach] = await Promise.all([
+        findRoadEvacuationRoute(assignment, displayFeatures),
+        location
+          ? findRoadApproachRoute(
+              { latitude: location.coords.latitude, longitude: location.coords.longitude },
+              { latitude: assignment.latitude, longitude: assignment.longitude },
+              displayFeatures,
+            )
+          : Promise.resolve(null),
+      ]);
       setRoadRoutes(current => ({ ...current, [assignment.id]: route }));
+      if (approach) setApproachRoutes(current => ({ ...current, [assignment.id]: approach }));
       setMapMessage(route ? `Road-network route found for ${assignment.name}. Verify current local conditions.` : 'No road route avoiding all marked danger zones was returned. Ask the local response team for directions.');
     } catch (error) {
       setMapMessage(error instanceof Error ? error.message : 'Road routing failed. Ask the local response team for directions.');
@@ -211,7 +289,7 @@ export default function ResponderMapScreen() {
     setDeletingFeatureId(feature.id);
     setMapMessage(`Removing ${feature.name}...`);
     try {
-      await removeMapFeature(user, feature.id);
+      await removeMapFeature(user, feature.id, feature.type);
       setConfirmDeleteId('');
       setMapMessage(`${feature.name} was deleted from the shared map.`);
     }
@@ -234,9 +312,17 @@ export default function ResponderMapScreen() {
     } finally { setUpdatingSignalId(''); }
   };
 
+  const focusedSignal = focusSignalId ? signals.find(signal => signal.signalId === focusSignalId) : undefined;
   return <SafeAreaView style={{ flex: 1, backgroundColor: colors.background, overflow: 'hidden' }}>
     <View style={StyleSheet.absoluteFill}><MapCanvas location={location} isFocused={isFocused} overlays={overlays} onMapPress={placeOnMap} drawingMode={mode === 'danger' || mode === 'route'} baseLayer="street" weatherLayers={[]} /></View>
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+    {focusedSignal && focusedSignal.status !== 'resolved' && (
+      <View style={[styles.operationsPanel, { backgroundColor: colors.navy, borderColor: colors.secondary, borderWidth: 2, left: 12, top: 12, maxWidth: Math.min(420, width - 24), padding: 12, zIndex: 20 }]}>
+        <Text style={{ color: colors.secondary, fontSize: 10, fontWeight: '900', letterSpacing: 0.9 }}>FOCUSED DISTRESS SIGNAL</Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginTop: 3 }}>{focusedSignal.name || focusedSignal.email || focusedSignal.userId}</Text>
+        <Text style={{ color: '#D5DFE8', fontSize: 11, marginTop: 2 }}>{(focusedSignal.needType || 'General emergency')} · {focusedSignal.latitude.toFixed(5)}, {focusedSignal.longitude.toFixed(5)} · {focusedSignal.status.replace('_', ' ')}</Text>
+      </View>
+    )}
     {showOperations && <ScrollView style={[styles.operationsPanel, { backgroundColor: `${colors.surface}F2`, borderColor: colors.border, width: Math.min(410, width - 16), maxHeight: Math.min(height * .72, 760), left: 8 }]} contentContainerStyle={{ padding: spacing.base, paddingBottom: 24 }}>
       <ResponderHeader title="Operations map" subtitle="Place response markers and monitor live activity" />
       {mapError ? <Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 11, paddingVertical: 5 }}>{mapError}</Text> : null}
@@ -257,12 +343,33 @@ export default function ResponderMapScreen() {
           <Pressable accessibilityRole="button" accessibilityState={{ selected: showEvacuationPlan }} onPress={() => { setShowEvacuationPlan(value => !value); setMode(null); }} style={[styles.tool, { backgroundColor: showEvacuationPlan ? colors.dangerSurface : colors.surface, borderColor: showEvacuationPlan ? colors.danger : colors.border }]}><MaterialCommunityIcons name="routes" size={18} color={colors.danger} /><Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>{showEvacuationPlan ? 'Hide routes & people' : 'Routes & people'}</Text></Pressable>
         </View>
         {mode === 'danger' && <View style={{ marginBottom: 8 }}><Text style={[styles.caption, { color: colors.text, marginBottom: 5 }]}>Manual zone status (a broadcast changes all zones automatically)</Text><View style={styles.toolList}>{([{ level: 'green', title: 'Green - No active warning', color: '#2E9B63' }, { level: 'yellow', title: 'Yellow - Prepare', color: '#E6B422' }, { level: 'orange', title: 'Orange - Prepare to evacuate', color: '#EF7D22' }, { level: 'red', title: 'Red - Evacuate', color: '#D32F2F' }] as const).map(item => <Pressable key={item.level} accessibilityRole="button" accessibilityState={{ selected: warningLevel === item.level }} onPress={() => setWarningLevel(item.level)} style={[styles.tool, { backgroundColor: warningLevel === item.level ? `${item.color}25` : colors.surface, borderColor: warningLevel === item.level ? item.color : colors.border }]}><MaterialCommunityIcons name="alert-outline" size={16} color={item.color} /><Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>{item.title}</Text></Pressable>)}</View></View>}
-        {mode === 'marker' && <View style={styles.toolList}>{markerTools.map(tool => <Pressable key={tool.type} accessibilityRole="button" accessibilityState={{ selected: type === tool.type }} onPress={() => { setType(tool.type); setShowVulnerableCategories(false); }} style={[styles.tool, { backgroundColor: type === tool.type ? colors.blueSurface : colors.surface, borderColor: type === tool.type ? colors.primary : colors.border }]}><Text style={styles.mapSymbol}>{tool.type === 'vulnerable' ? getVulnerableMarkerSymbol(vulnerableCategory) : MAP_MARKER_SYMBOLS[tool.type]}</Text><Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>{tool.label}</Text></Pressable>)}</View>}
+        {mode === 'marker' && <View style={styles.toolList}>{markerTools.map(tool => <Pressable key={tool.type} accessibilityRole="button" accessibilityState={{ selected: type === tool.type }} onPress={() => { setType(tool.type); setShowVulnerableCategories(false); if (width < 960 && tool.type !== 'vulnerable') setShowOperations(false); setMapMessage(tool.type === 'vulnerable' ? 'Choose an assistance category below, then tap the map to place.' : `Tap anywhere on the map to place ${tool.label}.`); }} style={[styles.tool, { backgroundColor: type === tool.type ? colors.blueSurface : colors.surface, borderColor: type === tool.type ? colors.primary : colors.border }]}><Text style={styles.mapSymbol}>{tool.type === 'vulnerable' ? getVulnerableMarkerSymbol(vulnerableCategory) : MAP_MARKER_SYMBOLS[tool.type]}</Text><Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>{tool.label}</Text></Pressable>)}</View>}
         {mode === 'marker' && type === 'vulnerable' && <View style={{ marginBottom: 8 }}><Text style={[styles.caption, { color: colors.text, marginBottom: 5 }]}>Assistance category is saved with the map marker</Text><Pressable accessibilityRole="button" accessibilityLabel={`Assistance category: ${vulnerableCategory}`} accessibilityState={{ expanded: showVulnerableCategories }} onPress={() => setShowVulnerableCategories(value => !value)} style={[styles.categorySelect, { borderColor: colors.border, backgroundColor: colors.surface }]}><MaterialCommunityIcons name="account-alert-outline" size={18} color="#7B4EA3" /><Text style={{ color: colors.text, flex: 1, fontSize: 12, fontWeight: '700' }}>{vulnerableCategory}</Text><MaterialCommunityIcons name={showVulnerableCategories ? 'chevron-up' : 'chevron-down'} size={19} color={colors.muted} /></Pressable>{showVulnerableCategories && <View style={[styles.categoryMenu, { backgroundColor: colors.surface, borderColor: colors.border }]}>{vulnerableCategories.map(category => <Pressable key={category} accessibilityRole="button" accessibilityState={{ selected: category === vulnerableCategory }} onPress={() => { setVulnerableCategory(category); setShowVulnerableCategories(false); }} style={[styles.categoryOption, category === vulnerableCategory && { backgroundColor: colors.blueSurface }]}><Text style={{ color: colors.text, fontSize: 12, fontWeight: category === vulnerableCategory ? '700' : '500' }}>{category}</Text>{category === vulnerableCategory && <MaterialCommunityIcons name="check" size={17} color={colors.primary} />}</Pressable>)}</View>}</View>}
         <View style={styles.toolbarBottom}>
           <TextInput value={label} onChangeText={setLabel} placeholder="Label for next placement (optional)" placeholderTextColor={colors.muted} returnKeyType="done" style={[styles.labelInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.surface }]} />
+          {mode === 'marker' && location ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={saving}
+              onPress={() => { void saveAtPoint({ latitude: location.coords.latitude, longitude: location.coords.longitude }); }}
+              style={[styles.tool, { backgroundColor: colors.secondary, borderColor: colors.secondary, opacity: saving ? 0.6 : 1 }]}
+            >
+              <MaterialCommunityIcons name="crosshairs-gps" size={16} color={colors.navy} />
+              <Text style={{ color: colors.navy, fontSize: 12, fontWeight: '800' }}>Place at my GPS</Text>
+            </Pressable>
+          ) : null}
           {(mode === 'danger' || mode === 'route') && <View style={{ flexDirection: 'row', gap: 7 }}><Pressable accessibilityRole="button" onPress={finishDrawing} disabled={saving} style={[styles.tool, { backgroundColor: colors.primary, borderColor: colors.primary }]}><Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Finish ({drawnPoints.length})</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { setDrawnPoints([]); setRouteStart(null); setMode(null); setMapMessage('Drawing cancelled. Choose what to do next.'); }} style={[styles.tool, { borderColor: colors.border }]}><Text style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>Cancel</Text></Pressable></View>}
         </View>
+        {mode ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowOperations(false)}
+            style={[styles.tool, { marginTop: 8, backgroundColor: colors.navy, borderColor: colors.navy, justifyContent: 'center' }]}
+          >
+            <MaterialCommunityIcons name="gesture-tap" size={16} color="#FFFFFF" />
+            <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Hide panel & tap map to place</Text>
+          </Pressable>
+        ) : null}
       </Card>
 
       {showEvacuationPlan && <Card style={{ marginTop: 10, gap: 8 }}>
@@ -284,29 +391,70 @@ export default function ResponderMapScreen() {
       <View style={[styles.mapSearchField, { backgroundColor: colors.surface, borderColor: colors.border }]}><MaterialCommunityIcons name="magnify" size={18} color={colors.muted} /><TextInput value={mapSearch} onChangeText={value => { setMapSearch(value); setMapPage(1); }} placeholder="Search people, sites, or areas" placeholderTextColor={colors.muted} accessibilityLabel="Search map items" style={{ flex: 1, minHeight: 42, color: colors.text, fontSize: 12 }} />{mapSearch ? <Pressable accessibilityRole="button" accessibilityLabel="Clear map search" onPress={() => { setMapSearch(''); setMapPage(1); }}><MaterialCommunityIcons name="close-circle" size={18} color={colors.muted} /></Pressable> : null}</View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mapCategoryRow}>{mapCategories.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: mapCategory === item.id }} onPress={() => { setMapCategory(item.id); setMapPage(1); }} style={[styles.mapCategoryButton, { backgroundColor: mapCategory === item.id ? colors.navy : colors.surface, borderColor: mapCategory === item.id ? colors.navy : colors.border }]}><Text style={{ color: mapCategory === item.id ? '#fff' : colors.text, fontSize: 10, fontWeight: '700' }}>{item.label}</Text></Pressable>)}</ScrollView>
       <Text style={[styles.caption, { color: colors.muted, marginTop: 0 }]}>Showing {visibleFeatures.length} of {filteredMapFeatures.length} results | 5 per page</Text>
-      <Card style={styles.tableCard}>
-        <ScrollView horizontal showsHorizontalScrollIndicator>
-          <View style={{ minWidth: 690 }}>
-            <View style={[styles.tableHeader, { backgroundColor: colors.surfaceAlt, borderBottomColor: colors.border }]}>
-              <Text style={[styles.tableHeading, styles.typeColumn, { color: colors.muted }]}>TYPE</Text>
-              <Text style={[styles.tableHeading, styles.nameColumn, { color: colors.muted }]}>MAP ITEM</Text>
-              <Text style={[styles.tableHeading, styles.coordinateColumn, { color: colors.muted }]}>LOCATION</Text>
-              <Text style={[styles.tableHeading, styles.radiusColumn, { color: colors.muted }]}>COVERAGE</Text>
-              <View style={styles.actionColumn} />
-            </View>
-            {visibleFeatures.length ? visibleFeatures.map((feature, index) => {
-              const tool = [...markerTools, { type: 'danger' as const, label: 'Danger area', icon: 'alert-outline' as const }, { type: 'route' as const, label: 'Route', icon: 'routes' as const }].find(item => item.type === feature.type);
-              return <View key={feature.id} style={[styles.tableRow, { borderBottomColor: colors.border }, index === visibleFeatures.length - 1 && { borderBottomWidth: 0 }]}>
-                <View style={[styles.typeColumn, styles.tableType]}><Text style={styles.mapSymbol}>{(feature.type === 'vulnerable' ? getVulnerableMarkerSymbol(feature.description || feature.name) : MAP_MARKER_SYMBOLS[feature.type]) ?? 'ðŸ“'}</Text><Text numberOfLines={1} style={[styles.tableText, { color: colors.text }]}>{tool?.label ?? feature.type}</Text></View>
-                <Text numberOfLines={2} style={[styles.nameColumn, styles.tableText, { color: colors.text }]}>{feature.name}</Text>
-                <Text numberOfLines={2} style={[styles.coordinateColumn, styles.tableText, { color: colors.muted }]}>{feature.latitude.toFixed(5)}, {feature.longitude.toFixed(5)}</Text>
-                <Text numberOfLines={1} style={[styles.radiusColumn, styles.tableText, { color: colors.muted }]}>{feature.coordinates?.length ? `${feature.coordinates.length} points` : distanceLabel(feature)}</Text>
-                <View style={styles.actionColumn}>{confirmDeleteId === feature.id ? <View style={styles.deleteConfirm}><Text style={{ color: colors.danger, fontSize: 9, fontWeight: '700' }}>Remove item?</Text><Pressable accessibilityRole="button" disabled={deletingFeatureId === feature.id} onPress={() => void removeFeature(feature)} style={[styles.deleteConfirmButton, { backgroundColor: colors.danger }]}><Text style={{ color: '#fff', fontSize: 9, fontWeight: '800' }}>{deletingFeatureId === feature.id ? 'Removing' : 'Confirm'}</Text></Pressable><Pressable accessibilityRole="button" disabled={Boolean(deletingFeatureId)} onPress={() => setConfirmDeleteId('')}><Text style={{ color: colors.muted, fontSize: 9 }}>Cancel</Text></Pressable></View> : <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${feature.name}`} onPress={() => setConfirmDeleteId(feature.id)} style={styles.deleteButton}><MaterialCommunityIcons name="delete-outline" size={19} color={colors.danger} /><Text style={{ color: colors.danger, fontSize: 10, fontWeight: '700' }}>Remove</Text></Pressable>}</View>
-              </View>;
-            }) : <View style={styles.emptyTable}><MaterialCommunityIcons name="map-marker-plus-outline" size={20} color={colors.muted} /><Text style={[styles.helper, { color: colors.muted }]}>{mapSearch || mapCategory !== 'all' ? 'No map items match these filters.' : 'No map items yet. Choose a tool and tap the map to place one.'}</Text></View>}
-          </View>
-        </ScrollView>
-      </Card>
+      <View style={{ gap: 8 }}>
+        {visibleFeatures.length ? visibleFeatures.map(feature => {
+          const tool = [...markerTools, { type: 'danger' as const, label: 'Danger area', icon: 'alert-outline' as const }, { type: 'route' as const, label: 'Route', icon: 'routes' as const }].find(item => item.type === feature.type);
+          const symbol = (feature.type === 'vulnerable' ? getVulnerableMarkerSymbol(feature.description || feature.name) : MAP_MARKER_SYMBOLS[feature.type]) ?? MAP_MARKER_SYMBOLS.location;
+          return (
+            <Card key={feature.id} style={[styles.featureCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <View style={styles.featureCardTop}>
+                <View style={styles.featureTypeBadge}>
+                  <Text style={styles.mapSymbol}>{symbol}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text numberOfLines={2} style={[styles.itemName, { color: colors.text }]}>{feature.name}</Text>
+                  <Text style={[styles.caption, { color: colors.muted, marginTop: 2 }]}>
+                    {`${tool?.label ?? feature.type} · ${feature.latitude.toFixed(5)}, ${feature.longitude.toFixed(5)}`}
+                  </Text>
+                  <Text style={[styles.caption, { color: colors.muted, marginTop: 1 }]}>
+                    {feature.coordinates?.length ? `${feature.coordinates.length} points` : distanceLabel(feature)}
+                  </Text>
+                </View>
+                {confirmDeleteId === feature.id ? (
+                  <View style={styles.deleteConfirm}>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={deletingFeatureId === feature.id}
+                      onPress={() => { void removeFeature(feature); }}
+                      style={[styles.deleteConfirmButton, { backgroundColor: colors.danger, opacity: deletingFeatureId === feature.id ? 0.6 : 1 }]}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                        {deletingFeatureId === feature.id ? 'Removing…' : 'Confirm'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={Boolean(deletingFeatureId)}
+                      onPress={() => setConfirmDeleteId('')}
+                      style={styles.deleteCancelButton}
+                    >
+                      <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Cancel</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${feature.name}`}
+                    onPress={() => setConfirmDeleteId(feature.id)}
+                    style={[styles.deleteButton, { borderColor: colors.danger, backgroundColor: colors.dangerSurface }]}
+                  >
+                    <MaterialCommunityIcons name="delete-outline" size={17} color={colors.danger} />
+                    <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '800' }}>Remove</Text>
+                  </Pressable>
+                )}
+              </View>
+            </Card>
+          );
+        }) : (
+          <Card style={styles.emptyTable}>
+            <MaterialCommunityIcons name="map-marker-plus-outline" size={20} color={colors.muted} />
+            <Text style={[styles.helper, { color: colors.muted }]}>
+              {mapSearch || mapCategory !== 'all' ? 'No map items match these filters.' : 'No map items yet. Choose a tool and tap the map to place one.'}
+            </Text>
+          </Card>
+        )}
+      </View>
+
       <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentMapPage <= 1} onPress={() => setMapPage(currentMapPage - 1)} style={[styles.pageButton, { backgroundColor: colors.surface, borderColor: colors.border, opacity: currentMapPage <= 1 ? 0.45 : 1 }]}><MaterialCommunityIcons name="chevron-left" size={17} color={colors.text} /><Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>Previous</Text></Pressable><Text style={[styles.caption, { color: colors.muted, marginTop: 0 }]}>Page {currentMapPage} of {mapPageCount}</Text><Pressable accessibilityRole="button" disabled={currentMapPage >= mapPageCount} onPress={() => setMapPage(currentMapPage + 1)} style={[styles.pageButton, { backgroundColor: colors.surface, borderColor: colors.border, opacity: currentMapPage >= mapPageCount ? 0.45 : 1 }]}><Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>Next</Text><MaterialCommunityIcons name="chevron-right" size={17} color={colors.text} /></Pressable></View>
 
       <SectionTitle title="Vulnerable residents" subtitle="Citizen profiles with declared assistance needs; location appears only while fresh sharing is active" />
@@ -337,6 +485,21 @@ export default function ResponderMapScreen() {
     </ScrollView>}
     <View style={styles.mapControlBar}>
       <Pressable accessibilityRole="button" accessibilityLabel={showOperations ? 'Hide operations tools' : 'Show operations tools'} accessibilityState={{ selected: showOperations }} onPress={() => { const open = !showOperations; setShowOperations(open); }} style={[styles.mapControlButton, { backgroundColor: showOperations ? colors.primary : colors.surface, borderColor: showOperations ? colors.primary : colors.border }]}><MaterialCommunityIcons name={showOperations ? 'close' : 'tune-variant'} size={18} color={showOperations ? '#FFFFFF' : colors.primary} /><Text style={[styles.mapControlText, { color: showOperations ? '#FFFFFF' : colors.text }]}>Operations</Text>{showOperations && <View style={styles.controlIndicator} />}</Pressable>
+      {!showOperations && mode ? (
+        <View style={[styles.placementBar, { backgroundColor: colors.navy, borderColor: colors.secondary }]}>
+          <Text numberOfLines={1} style={styles.placementText}>
+            {mode === 'marker' ? `Tap map to place ${type}` : mode === 'danger' ? `Tap points (${drawnPoints.length})` : `Route points (${drawnPoints.length})`}
+          </Text>
+          {(mode === 'danger' || mode === 'route') ? (
+            <Pressable onPress={finishDrawing} disabled={saving} style={[styles.placementBtn, { backgroundColor: colors.secondary }]}>
+              <Text style={{ color: colors.navy, fontSize: 11, fontWeight: '800' }}>Finish</Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={() => { setMode(null); setDrawnPoints([]); setRouteStart(null); }} style={styles.placementCancel}>
+            <MaterialCommunityIcons name="close" size={16} color="#FFFFFF" />
+          </Pressable>
+        </View>
+      ) : null}
     </View>
     {!showOperations && <View pointerEvents="none" style={[styles.mapBadge, { backgroundColor: colors.surface, top: 52 }]}><MaterialCommunityIcons name="crosshairs-gps" size={15} color={colors.primary} /><Text numberOfLines={1} style={[styles.mapBadgeText, { color: colors.text }]}>{placeName || 'Operations area'}</Text></View>}
     </View>
@@ -351,5 +514,5 @@ const styles = StyleSheet.create({
   pagination: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   pageButton: { minHeight: 36, borderWidth: 1, borderRadius: 7, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 3 },
    operationsPanel: { position: 'absolute', top: 58, left: 8, borderWidth: 1, borderRadius: 14, overflow: 'hidden', elevation: 12 }, displayLimitBar: { minHeight: 51, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 10 }, displayLimitTitle: { fontSize: 12, fontWeight: '800' }, limitButton: { minWidth: 40, minHeight: 36, borderWidth: 1, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }, mapControlBar: { position: 'absolute', top: 8, left: 8, flexDirection: 'row', gap: 7 }, mapControlButton: { minHeight: 42, minWidth: 112, borderWidth: 1, borderRadius: 11, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, elevation: 8 }, mapControlText: { fontSize: 11, fontWeight: '800' }, controlIndicator: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#FFFFFF', marginLeft: 1 }, categorySelect: { minHeight: 44, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 9 }, categoryMenu: { borderWidth: 1, borderRadius: 9, marginTop: 4, overflow: 'hidden' }, categoryOption: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 11 }, routeButton: { alignSelf: 'flex-start', marginTop: 7, minHeight: 36, borderRadius: 8, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 5 }, toolbar: { padding: 12, marginBottom: 12 }, toolbarTop: { flexDirection: 'row', alignItems: 'center', gap: 10 }, toolbarTitle: { fontSize: 15, fontWeight: '700' }, helper: { fontSize: 12, lineHeight: 17, marginTop: 3 }, toolList: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, paddingVertical: 8 }, tool: { minHeight: 44, paddingHorizontal: 11, borderRadius: 8, borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }, toolbarBottom: { flexDirection: 'row', alignItems: 'center', gap: 9 }, labelInput: { flex: 1, minWidth: 140, height: 44, borderWidth: 1, borderRadius: 8, paddingHorizontal: 11, fontSize: 13 },
-  mapBadge: { position: 'absolute', alignSelf: 'center', maxWidth: '70%', minHeight: 34, borderRadius: 8, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: 0.96 }, mapBadgeText: { fontSize: 11, fontWeight: '600' }, mapSymbol: { width: 20, textAlign: 'center', fontSize: 16 }, caption: { fontSize: 11, lineHeight: 17, marginTop: 7 }, tableCard: { padding: 0, overflow: 'hidden' }, tableHeader: { minHeight: 37, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, borderBottomWidth: 1 }, tableHeading: { fontSize: 9, fontWeight: '700', letterSpacing: 0.6 }, tableRow: { minHeight: 57, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth }, typeColumn: { width: 145 }, nameColumn: { width: 175, paddingRight: 8 }, coordinateColumn: { width: 150, paddingRight: 8 }, radiusColumn: { width: 125 }, actionColumn: { width: 116, alignItems: 'center' }, tableType: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 8 }, tableText: { fontSize: 11, lineHeight: 16 }, emptyTable: { minHeight: 76, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14 }, deleteButton: { minWidth: 78, minHeight: 44, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center' }, deleteConfirm: { width: 108, alignItems: 'center', justifyContent: 'center', gap: 2 }, deleteConfirmButton: { minHeight: 25, minWidth: 70, borderRadius: 5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }, signalCard: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 8 }, signalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }, statusAction: { minHeight: 40, borderRadius: 7, paddingHorizontal: 9, justifyContent: 'center' }, signalIcon: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' }, itemName: { fontSize: 13, fontWeight: '700' }, evacuationRow: { borderWidth: 1, borderRadius: 9, padding: 9, flexDirection: 'row', alignItems: 'center', gap: 8 }, priorityBadge: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, priorityText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+  mapBadge: { position: 'absolute', alignSelf: 'center', maxWidth: '70%', minHeight: 34, borderRadius: 8, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: 0.96 }, mapBadgeText: { fontSize: 11, fontWeight: '600' }, mapSymbol: { width: 20, textAlign: 'center', fontSize: 16 }, caption: { fontSize: 11, lineHeight: 17, marginTop: 7 }, featureCard: { padding: 11, borderRadius: 12 }, featureCardTop: { flexDirection: 'row', alignItems: 'center', gap: 10 }, featureTypeBadge: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#F3F6F8', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }, deleteCancelButton: { paddingHorizontal: 8, paddingVertical: 4 }, placementBar: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderRadius: 11, paddingHorizontal: 10, minHeight: 42, maxWidth: 260, elevation: 8 }, placementText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800', flexShrink: 1 }, placementBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7 }, placementCancel: { padding: 4 }, emptyTable: { minHeight: 76, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14 }, deleteButton: { minWidth: 82, minHeight: 36, borderRadius: 9, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }, deleteConfirm: { alignItems: 'center', justifyContent: 'center', gap: 4, flexShrink: 0 }, deleteConfirmButton: { minHeight: 30, minWidth: 74, borderRadius: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 }, signalCard: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 8 }, signalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }, statusAction: { minHeight: 40, borderRadius: 7, paddingHorizontal: 9, justifyContent: 'center' }, signalIcon: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' }, itemName: { fontSize: 13, fontWeight: '700' }, evacuationRow: { borderWidth: 1, borderRadius: 9, padding: 9, flexDirection: 'row', alignItems: 'center', gap: 8 }, priorityBadge: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, priorityText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
 });

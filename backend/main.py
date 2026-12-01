@@ -15,7 +15,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth
 from pydantic import BaseModel, Field
 
+from .evacuation_ai import generate_evacuation_plan
 from .sentinel_data import FirebaseDataSource, IncidentNotFound
+from .verification import send_email_otp, send_sms_otp, verify_email_otp, verify_sms_otp
 
 
 app = FastAPI(
@@ -26,7 +28,14 @@ app = FastAPI(
     redoc_url=None,
 )
 origins = [item.strip() for item in os.getenv("SENTINEL_CORS_ORIGINS", "http://localhost:8081,http://localhost:19006").split(",") if item.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 bearer = HTTPBearer(auto_error=False)
 data_source: FirebaseDataSource | None = None
 RATE_WINDOW_SECONDS = 60
@@ -47,6 +56,32 @@ class ReviewRequest(BaseModel):
     citizen_uid: str | None = Field(default=None, max_length=160)
     action: Literal["reviewed", "approved", "rejected"]
     note: str = Field(default="", max_length=500)
+
+
+class EvacuationPlanRequest(BaseModel):
+    warning_level: str = Field(default="none", max_length=20)
+    disaster_type: str = Field(default="General", max_length=60)
+    people: list[dict] = Field(default_factory=list, max_length=200)
+    shelters: list[dict] = Field(default_factory=list, max_length=100)
+    danger_zones: list[dict] = Field(default_factory=list, max_length=100)
+
+
+class SmsSendRequest(BaseModel):
+    phone: str = Field(min_length=10, max_length=20)
+
+
+class SmsVerifyRequest(BaseModel):
+    phone: str = Field(min_length=10, max_length=20)
+    code: str = Field(min_length=6, max_length=6)
+
+
+class EmailSendRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+
+class EmailVerifyRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    code: str = Field(min_length=6, max_length=6)
 
 
 def require_responder(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
@@ -98,6 +133,45 @@ def enforce_assessment_rate_limit(responder: dict = Depends(require_responder)) 
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "SENTINEL responder assessment"}
+
+
+@app.post("/v1/evacuation/plan")
+def plan_evacuation(
+    request: EvacuationPlanRequest,
+    _: dict = Depends(enforce_assessment_rate_limit),
+) -> dict:
+    try:
+        return generate_evacuation_plan(request.model_dump())
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)) from None
+
+
+@app.post("/v1/verification/sms/send")
+def api_send_sms(request: SmsSendRequest) -> dict[str, bool]:
+    try:
+        send_sms_otp(request.phone)
+        return {"sent": True}
+    except RuntimeError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None
+
+
+@app.post("/v1/verification/sms/verify")
+def api_verify_sms(request: SmsVerifyRequest) -> dict[str, bool]:
+    return {"verified": verify_sms_otp(request.phone, request.code)}
+
+
+@app.post("/v1/verification/email/send")
+def api_send_email(request: EmailSendRequest) -> dict[str, bool]:
+    try:
+        send_email_otp(request.email)
+        return {"sent": True}
+    except RuntimeError as error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None
+
+
+@app.post("/v1/verification/email/verify")
+def api_verify_email(request: EmailVerifyRequest) -> dict[str, bool]:
+    return {"verified": verify_email_otp(request.email, request.code)}
 
 
 @app.post("/v1/assessments")
