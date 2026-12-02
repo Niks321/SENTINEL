@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import hmac
+import json
 import os
 import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.request import Request as UrlRequest, urlopen
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth
 from pydantic import BaseModel, Field
 
 from .evacuation_ai import generate_evacuation_plan
+from .iot_water_sensor import MIN_SUSTAINED_MS, classify_water_distance
 from .sentinel_data import FirebaseDataSource, IncidentNotFound
 from .verification import send_email_otp, send_sms_otp, verify_email_otp, verify_sms_otp
 
@@ -42,6 +46,40 @@ RATE_WINDOW_SECONDS = 60
 ASSESSMENT_REQUESTS_PER_WINDOW = 30
 _assessment_requests: dict[str, deque[float]] = defaultdict(deque)
 _assessment_requests_lock = threading.Lock()
+
+
+def dispatch_broadcast_push(broadcast_id: str) -> None:
+    """Send an IoT-created alert through the configured free push Worker."""
+    endpoint = os.getenv("SENTINEL_PUSH_DISPATCH_URL", "").strip()
+    dispatch_secret = os.getenv("SENTINEL_PUSH_DISPATCH_SECRET", "")
+    if not endpoint or not dispatch_secret:
+        return
+
+    cursor = 0
+    try:
+        for _ in range(250):
+            payload = json.dumps({"broadcastId": broadcast_id, "cursor": cursor}).encode("utf-8")
+            worker_request = UrlRequest(
+                endpoint,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Sentinel-Dispatch-Key": dispatch_secret,
+                },
+                method="POST",
+            )
+            with urlopen(worker_request, timeout=20) as worker_response:
+                result = json.loads(worker_response.read().decode("utf-8"))
+            next_cursor = result.get("nextCursor")
+            if next_cursor is None:
+                return
+            if not isinstance(next_cursor, int) or next_cursor <= cursor:
+                raise ValueError("The push Worker returned an invalid recipient cursor.")
+            cursor = next_cursor
+        raise ValueError("The push recipient list exceeded the dispatch limit.")
+    except Exception as error:
+        # Sensor ingestion must succeed even if the optional push service is unavailable.
+        print(f"SENTINEL push dispatch failed for broadcast {broadcast_id}: {error}")
 
 
 class AssessmentRequest(BaseModel):
@@ -82,6 +120,24 @@ class EmailSendRequest(BaseModel):
 class EmailVerifyRequest(BaseModel):
     email: str = Field(min_length=5, max_length=254)
     code: str = Field(min_length=6, max_length=6)
+
+
+class WaterLevelReadingRequest(BaseModel):
+    sensor_id: str = Field(default="esp32-ultrasonic-1", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    distance_cm: float = Field(ge=0.0, le=600.0)
+    sustained_ms: int = Field(default=0, ge=0, le=3_600_000)
+    location: str = Field(default="Main Waterway Sensor", max_length=120)
+
+
+def require_iot_key(x_iot_key: str | None = Header(default=None, alias="X-IoT-Key")) -> None:
+    expected = os.getenv("SENTINEL_IOT_API_KEY", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SENTINEL_IOT_API_KEY is not configured on the server.",
+        )
+    if not x_iot_key or not hmac.compare_digest(x_iot_key, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid IoT sensor API key.")
 
 
 def require_responder(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
@@ -224,3 +280,128 @@ def record_review(
     except Exception as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Review could not be recorded ({type(error).__name__}).") from None
     return {"status": "recorded", "action": request.action}
+
+
+@app.post("/v1/iot/water-level")
+def ingest_water_level(
+    request: WaterLevelReadingRequest,
+    background_tasks: BackgroundTasks,
+    _: None = Depends(require_iot_key),
+    source: FirebaseDataSource = Depends(get_data_source),
+) -> dict:
+    """Ingest ESP32 ultrasonic water-level telemetry and auto-broadcast when sustained."""
+    classification = classify_water_distance(request.distance_cm)
+    now_ms = int(time.time() * 1000)
+
+    config_val = source._rtdb("iotConfig/autoBroadcastEnabled")
+    auto_broadcast_enabled = True if config_val is None else bool(config_val)
+    sustained_confirmed = request.sustained_ms >= MIN_SUSTAINED_MS
+
+    broadcast_id: str | None = None
+    auto_broadcasted = False
+    root_ref = source.rtdb.reference("/", app=source.app)
+
+    if auto_broadcast_enabled and classification.warning_level == "none":
+        active_warning = source._rtdb("activeWarning") or {}
+        current_level = active_warning.get("warningLevel", "none")
+        updated_by = str(active_warning.get("updatedBy") or "")
+        if current_level != "none" and updated_by.startswith("iot:"):
+            broadcast_ref = source.rtdb.reference("broadcasts", app=source.app).push()
+            broadcast_id = broadcast_ref.key
+            if broadcast_id:
+                actor = f"iot:{request.sensor_id}"
+                safe_title = "All clear: water level returned to safe"
+                safe_message = (
+                    f"[{request.location}] Ultrasonic sensor reading is now {request.distance_cm:.1f} cm "
+                    "(safe range). The active IoT flood warning has been cleared."
+                )
+                broadcast_payload = {
+                    "title": safe_title,
+                    "message": safe_message[:2000],
+                    "category": "All clear",
+                    "disasterType": "None",
+                    "warningLevel": "yellow",
+                    "routeTrigger": False,
+                    "createdBy": actor,
+                    "createdAt": now_ms,
+                }
+                root_ref.update({
+                    f"broadcasts/{broadcast_id}": broadcast_payload,
+                    "latestBroadcast": {**broadcast_payload, "id": broadcast_id},
+                    "activeWarning": {
+                        "warningLevel": "none",
+                        "disasterType": "None",
+                        "title": safe_title,
+                        "message": safe_message[:2000],
+                        "broadcastId": broadcast_id,
+                        "updatedBy": actor,
+                        "updatedAt": now_ms,
+                    },
+                })
+                auto_broadcasted = True
+    elif classification.warning_level != "none" and auto_broadcast_enabled and sustained_confirmed:
+        active_warning = source._rtdb("activeWarning") or {}
+        current_level = active_warning.get("warningLevel", "none")
+        last_updated_ms = int(active_warning.get("updatedAt") or 0)
+        level_rank = {"none": 0, "yellow": 1, "orange": 2, "red": 3}
+        escalated = level_rank.get(classification.warning_level, 0) > level_rank.get(current_level, 0)
+        cooldown_elapsed = (now_ms - last_updated_ms) >= 60_000
+
+        if escalated or current_level != classification.warning_level or cooldown_elapsed:
+            broadcast_ref = source.rtdb.reference("broadcasts", app=source.app).push()
+            broadcast_id = broadcast_ref.key
+            if broadcast_id:
+                actor = f"iot:{request.sensor_id}"
+                broadcast_payload = {
+                    "title": classification.title[:120],
+                    "message": f"[{request.location}] {classification.message}"[:2000],
+                    "category": "Flood",
+                    "disasterType": "Flood",
+                    "warningLevel": classification.warning_level,
+                    "routeTrigger": classification.route_trigger,
+                    "createdBy": actor,
+                    "createdAt": now_ms,
+                }
+                root_ref.update({
+                    f"broadcasts/{broadcast_id}": broadcast_payload,
+                    "latestBroadcast": {**broadcast_payload, "id": broadcast_id},
+                    "activeWarning": {
+                        "warningLevel": classification.warning_level,
+                        "disasterType": "Flood",
+                        "title": broadcast_payload["title"],
+                        "message": broadcast_payload["message"],
+                        "broadcastId": broadcast_id,
+                        "updatedBy": actor,
+                        "updatedAt": now_ms,
+                    },
+                })
+                auto_broadcasted = True
+
+    root_ref.update({
+        f"iotSensors/{request.sensor_id}": {
+            "sensorId": request.sensor_id,
+            "location": request.location,
+            "distanceCm": round(request.distance_cm, 1),
+            "warningLevel": classification.warning_level,
+            "sustainedMs": request.sustained_ms,
+            "sustainedConfirmed": sustained_confirmed,
+            "autoBroadcastEnabled": auto_broadcast_enabled,
+            "autoBroadcasted": auto_broadcasted,
+            "lastBroadcastId": broadcast_id,
+            "updatedAt": now_ms,
+        }
+    })
+
+    if auto_broadcasted and broadcast_id:
+        background_tasks.add_task(dispatch_broadcast_push, broadcast_id)
+
+    return {
+        "status": "ok",
+        "sensor_id": request.sensor_id,
+        "distance_cm": round(request.distance_cm, 1),
+        "warning_level": classification.warning_level,
+        "sustained_confirmed": sustained_confirmed,
+        "auto_broadcast_enabled": auto_broadcast_enabled,
+        "auto_broadcasted": auto_broadcasted,
+        "broadcast_id": broadcast_id,
+    }

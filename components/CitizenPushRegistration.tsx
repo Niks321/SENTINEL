@@ -190,14 +190,19 @@ export function CitizenPushRegistration() {
           else if (data?.kind === 'broadcast') router.push('/notifications');
         });
         if (!granted || !isRealtimeDatabaseConfigured) return;
-        const projectId = Constants.easConfig?.projectId
-          ?? Constants.expoConfig?.extra?.eas?.projectId
-          ?? process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
-        if (!projectId) {
-          console.warn('Push notifications need EXPO_PUBLIC_EAS_PROJECT_ID or an EAS project link.');
-          return;
+        let token: string;
+        if (Platform.OS === 'android') {
+          token = String((await notifications.getDevicePushTokenAsync()).data);
+        } else {
+          const projectId = Constants.easConfig?.projectId
+            ?? Constants.expoConfig?.extra?.eas?.projectId
+            ?? process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
+          if (!projectId) {
+            console.warn('iOS push notifications need EXPO_PUBLIC_EAS_PROJECT_ID or an EAS project link.');
+            return;
+          }
+          token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
         }
-        const token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
         if (!active) return;
         const tokenId = token.replace(/[^A-Za-z0-9_-]/g, '');
         await set(ref(database, `pushTokens/${uid}/${tokenId}`), { token, platform: Platform.OS, updatedAt: serverTimestamp() });

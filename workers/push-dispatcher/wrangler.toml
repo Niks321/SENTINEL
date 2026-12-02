@@ -1,0 +1,8 @@
+name = "sentinel-push-dispatcher"
+main = "src/index.js"
+compatibility_date = "2026-12-02"
+
+[vars]
+FIREBASE_PROJECT_ID = "sentinel-a33d7"
+FIREBASE_DATABASE_URL = "https://sentinel-a33d7-default-rtdb.asia-southeast1.firebasedatabase.app"
+

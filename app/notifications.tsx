@@ -155,13 +155,13 @@ export default function NotificationsScreen() {
                       { color: distressNotice.status === 'resolved' ? colors.success : colors.secondary },
                     ]}
                   >
-                    {`DISTRESS REQUEST · ${distressNotice.status.replace('_', ' ').toUpperCase()}`}
+                    {`DISTRESS REQUEST · ${(distressNotice.status ?? 'unassigned').replace(/_/g, ' ').toUpperCase()}`}
                   </Text>
                   <Text style={[styles.title, { color: colors.text }]}>
                     {distressNotice.status === 'resolved' ? 'Distress request resolved' : 'Emergency response update'}
                   </Text>
                   <Text style={[styles.message, { color: colors.text }]}>
-                    {distressNotice.message.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, 'MDRRMO Response Team')}
+                    {(distressNotice.message ?? '').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, 'MDRRMO Response Team')}
                   </Text>
                   <Text style={[styles.time, { color: colors.muted }]}>
                     {distressNotice.updatedAt ? new Date(distressNotice.updatedAt).toLocaleString() : 'Just now'}

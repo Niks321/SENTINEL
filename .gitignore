@@ -35,6 +35,7 @@ yarn-error.*
 .env*.local
 functions/.env
 functions/.env.*
+*firebase-adminsdk*.json
 
 # local Firebase state
 .firebase/

@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ResponderHeader } from './ResponderHeader';
 import { useResponderData } from '../hooks/useResponderData';
 import { useAuth } from '../providers/AuthProvider';
-import { clearActiveWarning, clearSafetyBroadcastHistory, isAllClearBroadcast, removeSafetyBroadcast, sendSafetyBroadcast, subscribeActiveWarning, subscribeSafetyBroadcasts, type ActiveWarning, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
+import { clearActiveWarning, clearSafetyBroadcastHistory, isAllClearBroadcast, removeSafetyBroadcast, sendSafetyBroadcast, setAutoBroadcastEnabled, subscribeActiveWarning, subscribeAutoBroadcastEnabled, subscribeIotSensors, subscribeSafetyBroadcasts, type ActiveWarning, type IotWaterSensor, type SafetyBroadcast, type WarningLevel } from '../lib/responderService';
 import { buildResponderBroadcastSmsBody, openSmsComposer } from '../lib/smsAlertService';
 import { useTheme } from '../theme';
 
@@ -48,9 +48,31 @@ export default function ResponderBroadcastScreen() {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [feedbackIsError, setFeedbackIsError] = useState(false);
+  const [iotSensors, setIotSensors] = useState<IotWaterSensor[]>([]);
+  const [autoBroadcastEnabled, setAutoBroadcastState] = useState(true);
+  const [togglingAutoBroadcast, setTogglingAutoBroadcast] = useState(false);
+  const [iotError, setIotError] = useState('');
 
   useEffect(() => subscribeSafetyBroadcasts(setBroadcasts, error => { setFeedback(error.message); setFeedbackIsError(true); }), []);
   useEffect(() => subscribeActiveWarning(setActiveWarning, error => { setFeedback(error.message); setFeedbackIsError(true); }), []);
+  useEffect(() => subscribeIotSensors(
+    sensors => { setIotError(''); setIotSensors(sensors); },
+    error => {
+      const msg = error.message || '';
+      setIotError(msg.toLowerCase().includes('permission_denied')
+        ? 'Live sensor sync requires deploying database.rules.json to Firebase (run: npx firebase-tools deploy --only database).'
+        : msg);
+    },
+  ), []);
+  useEffect(() => subscribeAutoBroadcastEnabled(
+    enabled => { setAutoBroadcastState(enabled); },
+    error => {
+      const msg = error.message || '';
+      if (msg.toLowerCase().includes('permission_denied')) {
+        setIotError('Live sensor sync requires deploying database.rules.json to Firebase (run: npx firebase-tools deploy --only database).');
+      }
+    },
+  ), []);
 
   const currentBroadcast = useMemo(() => broadcasts.find(item => item.id === activeWarning?.broadcastId) ?? broadcasts[0], [broadcasts, activeWarning?.broadcastId]);
   const hasActiveWarning = activeWarning?.warningLevel !== undefined && activeWarning.warningLevel !== 'none';
@@ -77,11 +99,13 @@ export default function ResponderBroadcastScreen() {
     setPublishing(true);
     showFeedback('');
     try {
-      await sendSafetyBroadcast(user, {
+      const push = await sendSafetyBroadcast(user, {
         title: title.trim(), message: message.trim(), category: disasterType,
         disasterType, warningLevel, routeTrigger: includeEvacuationRoute,
       });
-      showFeedback('Alert published to the latest public notice and responder history.');
+      showFeedback(push.configured
+        ? `Alert published. Push sent to ${push.sent} device(s); ${push.failed} failed.`
+        : 'Alert published. Background push delivery is not configured on this build.');
       setTitle('');
       setMessage('');
       setIncludeEvacuationRoute(false);
@@ -97,8 +121,10 @@ export default function ResponderBroadcastScreen() {
     setClearing(true);
     showFeedback('');
     try {
-      await clearActiveWarning(user);
-      showFeedback('All-clear notice published. Citizens can see it from the public safety notice page.');
+      const push = await clearActiveWarning(user);
+      showFeedback(push.configured
+        ? `All-clear notice published. Push sent to ${push.sent} device(s); ${push.failed} failed.`
+        : 'All-clear notice published. Background push delivery is not configured on this build.');
     } catch (error) {
       showFeedback(error instanceof Error ? error.message : 'The all-clear notice could not be published.', true);
     } finally {
@@ -234,10 +260,67 @@ export default function ResponderBroadcastScreen() {
     ) : null}
   </View>;
 
+  const toggleAutoBroadcast = async () => {
+    if (togglingAutoBroadcast) return;
+    setTogglingAutoBroadcast(true);
+    try {
+      const next = !autoBroadcastEnabled;
+      await setAutoBroadcastEnabled(next);
+      showFeedback(next ? 'Automatic ultrasonic water-level broadcasting enabled.' : 'Automatic ultrasonic water-level broadcasting paused.');
+    } catch (error) {
+      showFeedback(error instanceof Error ? error.message : 'Could not update auto-broadcast setting.', true);
+    } finally {
+      setTogglingAutoBroadcast(false);
+    }
+  };
+
+  const iotPanel = <View style={[styles.panel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <View style={styles.panelHeader}>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.panelTitle, { color: colors.text }]}>Ultrasonic water sensor auto-broadcast</Text>
+        <Text style={[styles.panelSubtitle, { color: colors.muted }]}>Automatically publishes alerts when ESP32 confirms rising water for 5 seconds · &gt;100cm Safe · 61–100cm Yellow · 31–60cm Orange · ≤30cm Red</Text>
+      </View>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityState={{ checked: autoBroadcastEnabled }}
+        disabled={togglingAutoBroadcast}
+        onPress={() => void toggleAutoBroadcast()}
+        style={[styles.allClearButton, { backgroundColor: autoBroadcastEnabled ? colors.success : colors.muted, opacity: togglingAutoBroadcast ? 0.6 : 1 }]}
+      >
+        <MaterialCommunityIcons name={autoBroadcastEnabled ? 'broadcast' : 'broadcast-off'} size={17} color="#fff" />
+        <Text style={styles.allClearText}>{autoBroadcastEnabled ? 'Auto ON' : 'Auto OFF'}</Text>
+      </Pressable>
+    </View>
+    <View style={styles.historyList}>
+      {iotSensors.map(sensor => {
+        const levelColor = sensor.warningLevel === 'none'
+          ? colors.success
+          : warningLevels.find(item => item.level === sensor.warningLevel)?.color ?? colors.primary;
+        return (
+          <View key={sensor.sensorId} style={[styles.noticeCard, { borderColor: colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.noticeTitle, { color: colors.text, marginTop: 0 }]}>{sensor.location} ({sensor.sensorId})</Text>
+              <Text style={[styles.noticeMeta, { color: colors.muted }]}>
+                Distance: {sensor.distanceCm.toFixed(1)} cm · {sensor.sustainedConfirmed ? `Confirmed (${(sensor.sustainedMs / 1000).toFixed(1)}s)` : 'Monitoring'} · {formatDate(sensor.updatedAt)}
+              </Text>
+            </View>
+            <View style={[styles.noticeBadge, { backgroundColor: `${levelColor}14` }]}>
+              <View style={[styles.badgeDot, { backgroundColor: levelColor }]} />
+              <Text style={[styles.badgeText, { color: levelColor }]}>{sensor.warningLevel === 'none' ? 'SAFE' : `${sensor.warningLevel.toUpperCase()} ALERT`}</Text>
+            </View>
+          </View>
+        );
+      })}
+      {iotError ? <Text style={[styles.emptyCopy, { color: colors.danger }]}>{iotError}</Text> : null}
+      {!iotError && !iotSensors.length && <Text style={[styles.emptyCopy, { color: colors.muted }]}>Waiting for ESP32 ultrasonic sensor readings…</Text>}
+    </View>
+  </View>;
+
   return <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]} edges={['top']}>
     <ScrollView contentContainerStyle={[styles.page, { padding: spacing.base, paddingBottom: 36, maxWidth: 1500 }]} keyboardShouldPersistTaps="handled">
       <ResponderHeader title="Public safety alerts" subtitle="Publish, clear or remove public notices" />
       {feedback ? <View accessibilityRole="alert" style={[styles.feedback, { backgroundColor: feedbackIsError ? colors.dangerSurface : colors.successSurface }]}><MaterialCommunityIcons name={feedbackIsError ? 'alert-circle-outline' : 'check-circle-outline'} size={18} color={feedbackIsError ? colors.danger : colors.success} /><Text style={[styles.feedbackText, { color: feedbackIsError ? colors.danger : colors.success }]}>{feedback}</Text><Pressable accessibilityRole="button" accessibilityLabel="Dismiss message" onPress={() => showFeedback('')}><MaterialCommunityIcons name="close" size={18} color={colors.muted} /></Pressable></View> : null}
+      {iotPanel}
       <View style={[styles.contentGrid, wide && styles.contentGridWide]}>{wide ? <>{historyPanel}{composePanel}</> : <>{composePanel}{historyPanel}</>}</View>
     </ScrollView>
   </SafeAreaView>;

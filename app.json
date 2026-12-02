@@ -12,11 +12,10 @@
     },
     "android": {
       "package": "com.sentinel.citizenemergency",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#FBFBFB",
+        "foregroundImage": "./assets/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -24,7 +23,8 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.VIBRATE",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.USE_FULL_SCREEN_INTENT"
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
     "web": {
@@ -32,10 +32,12 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/withWorkManagerProguard",
       "expo-router",
       [
         "expo-notifications",
         {
+          "defaultChannel": "sentinel-alerts",
           "sounds": [
             "./assets/sounds/amber_alert.mp3"
           ]
@@ -57,7 +59,15 @@
       ]
     ],
     "extra": {
-      "router": {}
-    }
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "c876a6a5-2439-46de-afaa-792ef91283f4"
+      }
+    },
+    "owner": "niks321"
   }
 }

@@ -1,0 +1,40 @@
+{
+  "project_info": {
+    "project_number": "865835799423",
+    "firebase_url": "https://sentinel-a33d7-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "sentinel-a33d7",
+    "storage_bucket": "sentinel-a33d7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:865835799423:android:723bdc94ab41f73b4c804a",
+        "android_client_info": {
+          "package_name": "com.sentinel.citizenemergency"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "865835799423-heh36sgv6322f2uut9dug7orms3k3n3n.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCWxZW4x_xt0cZoJ3bT-6zejuNj3Y1qStM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "865835799423-heh36sgv6322f2uut9dug7orms3k3n3n.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

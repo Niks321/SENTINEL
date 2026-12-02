@@ -187,6 +187,19 @@
       "updatedAt": { ".validate": "newData.isNumber()" },
       "broadcastId": { ".validate": "!newData.exists() || newData.isString()" },
       "$other": { ".validate": false }
+    },
+    "iotSensors": {
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+      "$sensorId": {
+        ".write": false
+      }
+    },
+    "iotConfig": {
+      ".read": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+      "autoBroadcastEnabled": {
+        ".write": "auth != null && auth.token.responder === true && auth.token.email_verified === true",
+        ".validate": "newData.isBoolean()"
+      }
     }
   }
 }

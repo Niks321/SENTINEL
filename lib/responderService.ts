@@ -36,12 +36,25 @@ export type SafetyBroadcast = { id: string; title: string; message: string; cate
 export const RESPONDER_FEED_LIMIT = 500;
 
 export function isEvacuationRouteTrigger(item: Pick<SafetyBroadcast, 'category' | 'routeTrigger'>) {
-  return item.routeTrigger === true || item.category.trim().toLowerCase() === 'evacuation route';
+  return item.routeTrigger === true || (item.category ?? '').trim().toLowerCase() === 'evacuation route';
 }
 export function isAllClearBroadcast(item: Pick<SafetyBroadcast, 'category'>) {
-  return item.category.trim().toLowerCase() === 'all clear';
+  return (item.category ?? '').trim().toLowerCase() === 'all clear';
 }
 export type ActiveWarning = { warningLevel: WarningLevel | 'none'; disasterType: string; title: string; message: string; updatedAt: number; updatedBy: string; broadcastId?: string };
+export type PushDispatchResult = { configured: boolean; sent: number; failed: number; error?: string };
+export type IotWaterSensor = {
+  sensorId: string;
+  location: string;
+  distanceCm: number;
+  warningLevel: WarningLevel | 'none';
+  sustainedMs: number;
+  sustainedConfirmed: boolean;
+  autoBroadcastEnabled: boolean;
+  autoBroadcasted: boolean;
+  lastBroadcastId?: string | null;
+  updatedAt: number;
+};
 
 function requireDb() {
   if (!db || !realtimeDb || !app) throw new Error('Firebase is not configured. Check the app .env values.');
@@ -174,6 +187,62 @@ export function subscribeActiveWarning(onUpdate: (value: ActiveWarning | null) =
   }, onError);
 }
 
+export function subscribeIotSensors(onUpdate: (sensors: IotWaterSensor[]) => void, onError: (error: Error) => void): Unsubscribe {
+  return subscribeNode<Record<string, IotWaterSensor>>('iotSensors', value => {
+    const list = Object.values(value || {}).filter(item => item && typeof item.sensorId === 'string');
+    list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    onUpdate(list);
+  }, onError);
+}
+
+export function subscribeAutoBroadcastEnabled(onUpdate: (enabled: boolean) => void, onError: (error: Error) => void): Unsubscribe {
+  const { database } = requireDb();
+  return onValue(ref(database, 'iotConfig/autoBroadcastEnabled'), snapshot => {
+    const val = snapshot.val();
+    onUpdate(val === null ? true : Boolean(val));
+  }, onError);
+}
+
+async function dispatchBroadcastPush(user: User, broadcastId: string): Promise<PushDispatchResult> {
+  const endpoint = process.env.EXPO_PUBLIC_SENTINEL_PUSH_DISPATCH_URL?.trim();
+  if (!endpoint) return { configured: false, sent: 0, failed: 0 };
+
+  try {
+    const authorization = await user.getIdToken();
+    let cursor = 0;
+    let sent = 0;
+    let failed = 0;
+    for (let pageNumber = 0; pageNumber < 250; pageNumber++) {
+      const result = await fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authorization}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ broadcastId, cursor }),
+      });
+      const page = await result.json() as { sent?: number; failed?: number; nextCursor?: number | null; error?: string };
+      if (!result.ok) throw new Error(page.error || `Push service returned HTTP ${result.status}.`);
+      sent += Number(page.sent || 0);
+      failed += Number(page.failed || 0);
+      if (page.nextCursor === null || page.nextCursor === undefined) {
+        return { configured: true, sent, failed };
+      }
+      if (!Number.isInteger(page.nextCursor) || page.nextCursor <= cursor) {
+        throw new Error('Push service returned an invalid recipient cursor.');
+      }
+      cursor = page.nextCursor;
+    }
+    throw new Error('Push recipient list exceeded the dispatch limit.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown push delivery error.';
+    console.warn('Broadcast was published, but remote push dispatch failed.', message);
+    return { configured: true, sent: 0, failed: 1, error: message };
+  }
+}
+
+export async function setAutoBroadcastEnabled(enabled: boolean) {
+  const { database } = requireDb();
+  await set(ref(database, 'iotConfig/autoBroadcastEnabled'), enabled);
+}
+
 export async function sendSafetyBroadcast(user: User, item: Omit<SafetyBroadcast, 'id' | 'createdAt' | 'createdBy'> & { disasterType: string; warningLevel: WarningLevel }) {
   const { database } = requireDb();
   const target = push(ref(database, 'broadcasts'));
@@ -183,6 +252,7 @@ export async function sendSafetyBroadcast(user: User, item: Omit<SafetyBroadcast
     latestBroadcast: { ...item, id: target.key, createdBy: user.uid, createdAt: realtimeServerTimestamp() },
     activeWarning: { warningLevel: item.warningLevel, disasterType: item.disasterType, title: item.title, message: item.message, broadcastId: target.key, updatedBy: user.uid, updatedAt: realtimeServerTimestamp() },
   });
+  return dispatchBroadcastPush(user, target.key);
 }
 
 export async function clearActiveWarning(user: User) {
@@ -205,6 +275,7 @@ export async function clearActiveWarning(user: User) {
     latestBroadcast: { ...notice, id: target.key },
     activeWarning: { warningLevel: 'none', disasterType: 'None', title: notice.title, message, broadcastId: target.key, updatedBy: user.uid, updatedAt: realtimeServerTimestamp() },
   });
+  return dispatchBroadcastPush(user, target.key);
 }
 
 export async function removeSafetyBroadcast(user: User, broadcastId: string) {
