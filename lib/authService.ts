@@ -31,7 +31,7 @@ export type CitizenProfile = {
 
 function requireServices() {
   if (!isFirebaseConfigured || !auth || !db) {
-    throw new Error('Firebase is not configured. Add your Firebase web app values to the project .env file.');
+    throw new Error('Account services are temporarily unavailable. Please try again later.');
   }
   return { auth, db };
 }
@@ -63,17 +63,25 @@ export async function register(profile: CitizenProfile, password: string) {
     });
     await batch.commit();
   } catch (error) {
+    const cleanup = writeBatch(firestore);
+    cleanup.delete(identityRef);
+    cleanup.delete(doc(firestore, 'users', credential.user.uid));
+    await cleanup.commit().catch(() => undefined);
     const deleted = await credential.user.delete().then(() => true).catch(() => false);
     if (!deleted) await signOut(firebaseAuth).catch(() => undefined);
     const code = (error as { code?: string })?.code;
-    if (code === 'permission-denied') throw new Error('Firebase denied saving this registration. Deploy the latest Firestore rules; if they are current, these personal details may already be registered.');
-    if (code === 'unavailable' || code === 'deadline-exceeded' || code === 'cancelled') throw new Error('Could not reach Firestore to save your registration. Check the phone internet connection and try again.');
+    if (code === 'permission-denied') throw new Error('We could not save your information. Contact support for help.');
+    if (code === 'unavailable' || code === 'deadline-exceeded' || code === 'cancelled') throw new Error('Could not save your information. Check your internet connection and try again.');
     throw error;
   }
   await updateProfile(credential.user, { displayName: profile.fullName.trim() }).catch(() => undefined);
-  await sendEmailVerification(credential.user).catch(() => undefined);
-  await signOut(firebaseAuth);
-  return credential.user;
+  let verificationEmailSent = true;
+  try {
+    await sendEmailVerification(credential.user);
+  } catch {
+    verificationEmailSent = false;
+  }
+  return { verificationEmailSent };
 }
 
 export async function resendVerificationEmail() {
@@ -152,7 +160,7 @@ export async function saveCitizenProfile(user: User, profile: CitizenProfile) {
 export async function logout() {
   const firebaseAuth = auth;
   if (!isFirebaseConfigured || !firebaseAuth) {
-    throw new Error('Firebase is not configured. Add your Firebase web app values to the project .env file.');
+    throw new Error('Sign-in is temporarily unavailable. Please try again later.');
   }
 
   const uid = firebaseAuth.currentUser?.uid;
@@ -170,7 +178,7 @@ export function getAuthErrorMessage(error: unknown) {
   const code = (error as { code?: string })?.code;
   switch (code) {
     case 'auth/configuration-not-found':
-    case 'auth/operation-not-allowed': return 'Email and password sign-in is not enabled for this project. Contact the app administrator.';
+    case 'auth/operation-not-allowed': return 'Sign-in is temporarily unavailable. Contact support for help.';
     case 'auth/invalid-login-credentials':
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
@@ -187,11 +195,12 @@ export function getAuthErrorMessage(error: unknown) {
     case 'auth/invalid-action-code': return 'This verification link is invalid or has already been used. Request a new link if needed.';
     case 'auth/network-request-failed': return 'Could not connect to the sign-in service. Check your internet connection and try again.';
     case 'unavailable':
-    case 'deadline-exceeded': return 'Could not reach Firebase. Check your internet connection and try again.';
-    case 'permission-denied': return 'Firestore denied this request. Check the Firebase security rules.';
+    case 'deadline-exceeded': return 'Could not complete your request. Check your internet connection and try again.';
+    case 'permission-denied': return 'We could not save your information. Contact support for help.';
     case 'auth/too-many-requests': return 'Too many attempts. Wait a little while and try again.';
     default:
       if (typeof code === 'string' && code.startsWith('auth/')) return 'We could not complete that authentication request. Check your details and try again.';
-      return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+      if (error instanceof Error && !/firebase|firestore|backend|server|cloud function|permission-denied|auth\//i.test(error.message)) return error.message;
+      return 'Something went wrong. Please try again.';
   }
 }

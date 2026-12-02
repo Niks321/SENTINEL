@@ -212,18 +212,23 @@ async function dispatchBroadcastPush(user: User, broadcastId: string): Promise<P
     let cursor = 0;
     let sent = 0;
     let failed = 0;
+    const failureReasons: Record<string, number> = {};
     for (let pageNumber = 0; pageNumber < 250; pageNumber++) {
       const result = await fetch(endpoint, {
         method: 'POST',
         headers: { Authorization: `Bearer ${authorization}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ broadcastId, cursor }),
       });
-      const page = await result.json() as { sent?: number; failed?: number; nextCursor?: number | null; error?: string };
+      const page = await result.json() as { sent?: number; failed?: number; nextCursor?: number | null; error?: string; failureReasons?: Record<string, number> };
       if (!result.ok) throw new Error(page.error || `Push service returned HTTP ${result.status}.`);
       sent += Number(page.sent || 0);
       failed += Number(page.failed || 0);
+      for (const [reason, count] of Object.entries(page.failureReasons ?? {})) {
+        failureReasons[reason] = (failureReasons[reason] ?? 0) + Number(count || 0);
+      }
       if (page.nextCursor === null || page.nextCursor === undefined) {
-        return { configured: true, sent, failed };
+        const error = Object.entries(failureReasons).map(([reason, count]) => `${reason} (${count})`).join(', ');
+        return { configured: true, sent, failed, ...(error ? { error } : {}) };
       }
       if (!Number.isInteger(page.nextCursor) || page.nextCursor <= cursor) {
         throw new Error('Push service returned an invalid recipient cursor.');

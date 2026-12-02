@@ -4,7 +4,7 @@
     "slug": "sentinel-citizen-emergency",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/sentinel-mark.png",
     "userInterfaceStyle": "automatic",
     "scheme": "sentinel",
     "ios": {
@@ -12,10 +12,12 @@
     },
     "android": {
       "package": "com.sentinel.citizenemergency",
+      "versionCode": 6,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#FBFBFB",
-        "foregroundImage": "./assets/android-icon-foreground.png"
+        "backgroundImage": "./assets/android-icon-background-transparent.png",
+        "foregroundImage": "./assets/sentinel-mark.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -41,6 +43,15 @@
           "sounds": [
             "./assets/sounds/amber_alert.mp3"
           ]
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#10294A",
+          "image": "./assets/sentinel-mark.png",
+          "imageWidth": 170,
+          "resizeMode": "contain"
         }
       ],
       [

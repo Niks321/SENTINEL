@@ -104,7 +104,7 @@ export default function ResponderBroadcastScreen() {
         disasterType, warningLevel, routeTrigger: includeEvacuationRoute,
       });
       showFeedback(push.configured
-        ? `Alert published. Push sent to ${push.sent} device(s); ${push.failed} failed.`
+        ? `Alert published. Push sent to ${push.sent} device(s); ${push.failed} failed.${push.error ? ` Delivery details: ${push.error}.` : ''}`
         : 'Alert published. Background push delivery is not configured on this build.');
       setTitle('');
       setMessage('');
@@ -123,7 +123,7 @@ export default function ResponderBroadcastScreen() {
     try {
       const push = await clearActiveWarning(user);
       showFeedback(push.configured
-        ? `All-clear notice published. Push sent to ${push.sent} device(s); ${push.failed} failed.`
+        ? `All-clear notice published. Push sent to ${push.sent} device(s); ${push.failed} failed.${push.error ? ` Delivery details: ${push.error}.` : ''}`
         : 'All-clear notice published. Background push delivery is not configured on this build.');
     } catch (error) {
       showFeedback(error instanceof Error ? error.message : 'The all-clear notice could not be published.', true);

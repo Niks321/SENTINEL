@@ -32,6 +32,14 @@ _OTP_TTL_SECONDS = 600
 _lock = threading.Lock()
 _sms_codes: dict[str, tuple[str, float]] = {}
 _email_codes: dict[str, tuple[str, float]] = {}
+_email_attempts: dict[str, int] = {}
+_email_send_times: dict[str, float] = {}
+_EMAIL_RESEND_COOLDOWN_SECONDS = 60
+_EMAIL_MAX_ATTEMPTS = 5
+
+
+class VerificationRateLimited(RuntimeError):
+    """Raised when an email OTP is requested too frequently."""
 
 
 def _generate_code() -> str:
@@ -82,10 +90,21 @@ def verify_sms_otp(phone: str, code: str) -> bool:
 
 
 def send_email_otp(email: str) -> None:
+    key = email.strip().lower()
+    if not key:
+        raise RuntimeError("Enter a valid email address.")
     api_key = _read_env("RESEND_API_KEY")
     if not api_key:
         raise RuntimeError("RESEND_API_KEY is not configured on the backend.")
     from_email = _read_env("RESEND_FROM_EMAIL") or "SENTINEL <onboarding@resend.dev>"
+    now = time.monotonic()
+    with _lock:
+        previous = _email_send_times.get(key)
+        if previous is not None and now - previous < _EMAIL_RESEND_COOLDOWN_SECONDS:
+            wait_seconds = max(1, int(_EMAIL_RESEND_COOLDOWN_SECONDS - (now - previous)))
+            raise VerificationRateLimited(f"Wait {wait_seconds} seconds before requesting another code.")
+        _email_send_times[key] = now
+
     code = _generate_code()
     payload = json.dumps({
         "from": from_email,
@@ -110,7 +129,8 @@ def send_email_otp(email: str) -> None:
         raise RuntimeError(f"Could not reach Resend Email API: {err.reason}") from None
 
     with _lock:
-        _email_codes[email.lower()] = (code, time.monotonic() + _OTP_TTL_SECONDS)
+        _email_codes[key] = (code, time.monotonic() + _OTP_TTL_SECONDS)
+        _email_attempts[key] = 0
 
 
 def verify_email_otp(email: str, code: str) -> bool:
@@ -122,8 +142,18 @@ def verify_email_otp(email: str, code: str) -> bool:
         expected, expires_at = entry
         if time.monotonic() > expires_at:
             _email_codes.pop(key, None)
+            _email_attempts.pop(key, None)
             return False
-        if expected != code.strip():
+        if _email_attempts.get(key, 0) >= _EMAIL_MAX_ATTEMPTS:
+            _email_codes.pop(key, None)
+            _email_attempts.pop(key, None)
+            return False
+        if not secrets.compare_digest(expected, code.strip()):
+            _email_attempts[key] = _email_attempts.get(key, 0) + 1
+            if _email_attempts[key] >= _EMAIL_MAX_ATTEMPTS:
+                _email_codes.pop(key, None)
+                _email_attempts.pop(key, None)
             return False
         _email_codes.pop(key, None)
+        _email_attempts.pop(key, None)
         return True

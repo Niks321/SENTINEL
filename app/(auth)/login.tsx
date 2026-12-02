@@ -101,7 +101,7 @@ export default function LoginScreen() {
           />
           {!configured ? (
             <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>
-              Firebase is not configured. Add your project settings to .env before signing in.
+              Sign-in is temporarily unavailable. Please try again later.
             </Text>
           ) : null}
           <Button

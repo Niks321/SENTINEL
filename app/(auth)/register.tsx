@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Link, router } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -12,7 +12,8 @@ import { TextField } from '../../components/TextField';
 import { getAuthErrorMessage, register, type CitizenProfile } from '../../lib/authService';
 import { isValidPhPhone, normalizePhPhone } from '../../lib/smsVerificationService';
 import { getBarangays, getMisamisOccidentalCitiesMunicipalities, type GeographicOption } from '../../lib/geographyService';
-import { SupportNeedsOptions } from '../../components/SupportNeedsOptions';
+import { MultiSelectField } from '../../components/MultiSelectField';
+import { SUPPORT_NEED_OPTIONS } from '../../data/supportNeeds';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../theme';
 
@@ -20,9 +21,13 @@ const extensionOptions: SelectOption[] = ['', 'Jr.', 'Sr.', 'II', 'III', 'IV', '
 type RegistrationField = 'lastName' | 'firstName' | 'municipality' | 'barangay' | 'street' | 'phone' | 'email' | 'password' | 'confirmPassword';
 type RegistrationErrors = Partial<Record<RegistrationField, string>>;
 
+function isStrongPassword(value: string) {
+  return value.length >= 8 && /[A-Z]/.test(value) && /[a-z]/.test(value) && /\d/.test(value) && /[^A-Za-z0-9\s]/.test(value);
+}
+
 export default function RegisterScreen() {
   const { colors, spacing } = useTheme();
-  const { configured, setRegistrationInProgress } = useAuth();
+  const { configured, setRegistrationInProgress, setRegistrationEmailSent } = useAuth();
   const [lastName, setLastName] = useState('');
   const [firstName, setFirstName] = useState('');
   const [middleName, setMiddleName] = useState('');
@@ -33,7 +38,9 @@ export default function RegisterScreen() {
   const [barangayCode, setBarangayCode] = useState('');
   const [loadingMunicipalities, setLoadingMunicipalities] = useState(true);
   const [loadingBarangays, setLoadingBarangays] = useState(false);
+  const barangayRequestId = useRef(0);
   const [locationError, setLocationError] = useState('');
+  const [locationCanRetry, setLocationCanRetry] = useState(false);
   const [street, setStreet] = useState('');
   const [supportNeeds, setSupportNeeds] = useState<string[]>([]);
   const [phone, setPhone] = useState('');
@@ -43,7 +50,6 @@ export default function RegisterScreen() {
   const [fieldErrors, setFieldErrors] = useState<RegistrationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const [createdProfile, setCreatedProfile] = useState<{ fullName: string; email: string; location: string } | null>(null);
   const municipality = municipalities.find(item => item.code === municipalityCode)?.name ?? '';
   const barangay = barangays.find(item => item.code === barangayCode)?.name ?? '';
   const municipalityOptions = municipalities.map(item => ({ label: item.name, value: item.code }));
@@ -52,12 +58,15 @@ export default function RegisterScreen() {
   const loadMunicipalities = async () => {
     setLoadingMunicipalities(true);
     setLocationError('');
+    setLocationCanRetry(false);
     try {
       const values = await getMisamisOccidentalCitiesMunicipalities();
+      if (values.length === 0) throw new Error('No live locations were returned.');
       setMunicipalities(values);
-      if (values.length === 0) setLocationError('No locations were returned. Try again.');
     } catch (error) {
-      setLocationError(error instanceof Error ? error.message : 'Could not load the location list.');
+      setMunicipalities([]);
+      setLocationError(error instanceof Error ? error.message : 'Could not load cities and municipalities.');
+      setLocationCanRetry(true);
     } finally {
       setLoadingMunicipalities(false);
     }
@@ -68,30 +77,42 @@ export default function RegisterScreen() {
     getMisamisOccidentalCitiesMunicipalities()
       .then(values => {
         if (!active) return;
+        if (values.length === 0) throw new Error('No live locations were returned.');
         setMunicipalities(values);
-        if (values.length === 0) setLocationError('No locations were returned. Try again.');
       })
       .catch(error => {
-        if (active) setLocationError(error instanceof Error ? error.message : 'Could not load the location list.');
+        if (!active) return;
+        setMunicipalities([]);
+        setLocationError(error instanceof Error ? error.message : 'Could not load cities and municipalities.');
+        setLocationCanRetry(true);
       })
       .finally(() => { if (active) setLoadingMunicipalities(false); });
     return () => { active = false; };
   }, []);
 
   const chooseMunicipality = async (code: string) => {
+    const requestId = ++barangayRequestId.current;
     setMunicipalityCode(code);
     setBarangays([]);
     setBarangayCode('');
+    setLocationError('');
+    setLocationCanRetry(false);
     setLoadingBarangays(true);
     setLocationError('');
     try {
       const values = await getBarangays(code);
+      if (requestId !== barangayRequestId.current) return;
       setBarangays(values);
-      if (values.length === 0) setLocationError('No barangays were returned for this city or municipality.');
+      if (values.length === 0) {
+        setLocationError('No barangays were returned for this city or municipality. Tap retry to load the list again.');
+        setLocationCanRetry(true);
+      }
     } catch (error) {
+      if (requestId !== barangayRequestId.current) return;
       setLocationError(error instanceof Error ? error.message : 'Could not load barangays.');
+      setLocationCanRetry(true);
     } finally {
-      setLoadingBarangays(false);
+      if (requestId === barangayRequestId.current) setLoadingBarangays(false);
     }
   };
 
@@ -110,11 +131,11 @@ export default function RegisterScreen() {
     if (!municipality) errors.municipality = 'Select a city or municipality.';
     if (!barangay) errors.barangay = 'Select a barangay.';
     if (!street.trim()) errors.street = 'This field is required.';
-    if (phone.trim() && !isValidPhPhone(phone)) errors.phone = 'Enter a valid PH mobile number (e.g. 09171234567).';
+    if (phone.trim() && !isValidPhPhone(phone)) errors.phone = 'Enter a valid 10-digit mobile number starting with 9.';
     if (!emailValue) errors.email = 'This field is required.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) errors.email = 'Enter a valid email address.';
     if (!password) errors.password = 'This field is required.';
-    else if (password.length < 8) errors.password = 'Use at least 8 characters.';
+    else if (!isStrongPassword(password)) errors.password = 'Use 8 or more characters with uppercase and lowercase letters, a number, and a special character.';
     if (!confirmPassword) errors.confirmPassword = 'This field is required.';
     else if (password !== confirmPassword) errors.confirmPassword = 'Passwords do not match.';
     setFieldErrors(errors);
@@ -140,67 +161,22 @@ export default function RegisterScreen() {
     setSubmitError('');
     setRegistrationInProgress(true);
     try {
-      await register(profile, password);
-      setRegistrationInProgress(false);
-      setCreatedProfile({
-        fullName: profile.fullName,
-        email: profile.email,
-        location: `${profile.barangay}, ${profile.municipality}`,
-      });
+      const result = await register(profile, password);
+      setRegistrationEmailSent(result.verificationEmailSent);
+      router.replace('/(auth)/verify-email');
     } catch (error) {
-      setRegistrationInProgress(false);
       setSubmitError(getAuthErrorMessage(error));
     } finally {
+      setRegistrationInProgress(false);
       setSubmitting(false);
     }
   };
-
-  if (createdProfile) {
-    return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
-        <ScrollView contentContainerStyle={styles.successContainer}>
-          <Card style={[styles.successCard, { borderColor: colors.border }]}>
-            <View style={[styles.successBadge, { backgroundColor: colors.successSurface }]}>
-              <MaterialCommunityIcons name="check-decagram" size={44} color={colors.success} />
-            </View>
-            <Text style={[styles.successEyebrow, { color: colors.success }]}>REGISTRATION COMPLETE</Text>
-            <Text style={[styles.successTitle, { color: colors.text }]}>Account created successfully</Text>
-            <Text style={[styles.successSubtitle, { color: colors.muted }]}>
-              Your SENTINEL citizen profile is ready. Sign in to access local emergency alerts, safety map, and distress assistance.
-            </Text>
-
-            <View style={[styles.successSummary, { backgroundColor: colors.background, borderColor: colors.border }]}>
-              <View style={styles.summaryRow}>
-                <MaterialCommunityIcons name="account-outline" size={18} color={colors.primary} />
-                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.fullName}</Text>
-              </View>
-              <View style={styles.summaryRow}>
-                <MaterialCommunityIcons name="email-outline" size={18} color={colors.primary} />
-                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.email}</Text>
-              </View>
-              <View style={styles.summaryRow}>
-                <MaterialCommunityIcons name="map-marker-outline" size={18} color={colors.secondary} />
-                <Text style={[styles.summaryText, { color: colors.text }]}>{createdProfile.location}</Text>
-              </View>
-            </View>
-
-            <Button
-              title="Continue to Sign In"
-              onPress={() => router.replace('/(auth)/login')}
-              icon={<MaterialCommunityIcons name="login" size={18} color="#FFFFFF" />}
-              style={{ width: '100%' }}
-            />
-          </Card>
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.base, paddingBottom: 24 }}>
-          <BackButton />
+            <BackButton onPress={() => router.replace('/(auth)/login')} />
           <ScreenHeader title="Create account" subtitle="Register in Misamis Occidental" />
           <Card style={styles.formCard}>
             <Text style={[styles.section, { color: colors.text }]}>Personal details</Text>
@@ -230,31 +206,42 @@ export default function RegisterScreen() {
               error={fieldErrors.barangay}
               options={barangayOptions}
               onSelect={code => { setBarangayCode(code); if (code) setFieldErrors(current => ({ ...current, barangay: undefined })); }}
-              disabled={!municipalityCode || loadingBarangays || barangayOptions.length === 0}
+              disabled={!municipalityCode || loadingBarangays}
               loading={loadingBarangays}
               searchable
+              hint={municipalityCode && !loadingBarangays && !barangayOptions.length ? 'No barangays loaded. Tap the retry icon below.' : undefined}
             />
-            {locationError ? <Pressable accessibilityRole="button" onPress={() => municipalityCode ? void chooseMunicipality(municipalityCode) : void loadMunicipalities()} style={styles.locationRetry}>
-              <Text style={{ color: colors.danger, fontSize: 12, flex: 1 }}>{locationError} Tap to retry.</Text>
-              <MaterialCommunityIcons name="refresh" size={18} color={colors.primary} />
-            </Pressable> : null}
+            {locationError ? <View style={styles.locationRetry}>
+              <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }}>{locationError}{locationCanRetry ? ' Tap to retry.' : ''}</Text>
+              {locationCanRetry ? <Pressable accessibilityRole="button" accessibilityLabel="Retry loading address list" onPress={() => municipalityCode ? void chooseMunicipality(municipalityCode) : void loadMunicipalities()} hitSlop={8}>
+                <MaterialCommunityIcons name="refresh" size={20} color={colors.primary} />
+              </Pressable> : null}
+            </View> : null}
             <TextField label="Street" placeholder="House number, street, or sitio" autoCapitalize="words" value={street} error={fieldErrors.street} onChangeText={value => { setStreet(value); if (value.trim()) setFieldErrors(current => ({ ...current, street: undefined })); }} />
 
-            <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Emergency assistance needs</Text>
-            <Text style={[styles.supportHint, { color: colors.muted }]}>Optional. Choose “No” or select any that apply to you or someone in your household.</Text>
-            <View style={{ marginBottom: 12 }}><SupportNeedsOptions value={supportNeeds} onChange={setSupportNeeds} /></View>
+            <MultiSelectField
+              label="Emergency assistance needs"
+              placeholder="Choose assistance needs"
+              hint="Optional. Choose “No” or select any that apply to you or someone in your household."
+              options={SUPPORT_NEED_OPTIONS.map(option => ({ label: option, value: option }))}
+              value={supportNeeds}
+              onChange={setSupportNeeds}
+            />
             <View style={[styles.privacyNote, { backgroundColor: colors.surfaceAlt }]}><MaterialCommunityIcons name="lock-outline" size={15} color={colors.muted} /><Text style={[styles.privacyText, { color: colors.muted }]}>This is private profile information for emergency planning. You can leave it blank or change it later in Edit Profile.</Text></View>
 
             <Text style={[styles.section, styles.sectionSpaced, { color: colors.text }]}>Mobile number (optional)</Text>
             <TextField
               label="Philippine mobile number"
-              placeholder="09171234567 or +639171234567"
+              prefix="+63"
+              placeholder="9171234567"
               keyboardType="phone-pad"
+              maxLength={10}
               value={phone}
               error={fieldErrors.phone}
               onChangeText={value => {
-                setPhone(value);
-                if (!value.trim() || isValidPhPhone(value)) {
+                const digits = value.replace(/\D/g, '').slice(0, 10);
+                setPhone(digits);
+                if (!digits || isValidPhPhone(digits)) {
                   setFieldErrors(current => ({ ...current, phone: undefined }));
                 }
               }}
@@ -265,12 +252,13 @@ export default function RegisterScreen() {
             <View style={[styles.privacyNote, { backgroundColor: colors.blueSurface }]}>
               <MaterialCommunityIcons name="email-check-outline" size={16} color={colors.primary} />
               <Text style={[styles.privacyText, { color: colors.text }]}>
-                Firebase will send a real email verification link to this address when you register.
+                We’ll email you a verification link after registration. Open it to confirm your email address.
               </Text>
             </View>
-            <TextField label="Password" placeholder="At least 8 characters" autoComplete="new-password" secureToggle value={password} error={fieldErrors.password} onChangeText={value => { setPassword(value); if (value.length >= 8) setFieldErrors(current => ({ ...current, password: undefined })); if (confirmPassword && value === confirmPassword) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
+            <TextField label="Password" placeholder="Create a strong password" autoComplete="new-password" secureToggle value={password} error={fieldErrors.password} onChangeText={value => { setPassword(value); if (isStrongPassword(value)) setFieldErrors(current => ({ ...current, password: undefined })); if (confirmPassword && value === confirmPassword) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
+            <Text style={[styles.passwordHint, { color: colors.muted }]}>Use 8 or more characters with uppercase and lowercase letters, a number, and a special character.</Text>
             <TextField label="Confirm password" placeholder="Re-enter your password" autoComplete="new-password" secureToggle value={confirmPassword} error={fieldErrors.confirmPassword} onChangeText={value => { setConfirmPassword(value); if (value && value === password) setFieldErrors(current => ({ ...current, confirmPassword: undefined })); }} />
-            {!configured && <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>Firebase is not configured. Add project settings to .env before registering.</Text>}
+            {!configured && <Text style={{ color: colors.danger, fontSize: 12, lineHeight: 18, marginBottom: 12 }}>Account creation is temporarily unavailable. Please try again later.</Text>}
             {submitError ? (
               <View style={[styles.submitErrorBox, { backgroundColor: colors.dangerSurface, borderColor: colors.danger }]}>
                 <MaterialCommunityIcons name="alert-circle-outline" size={18} color={colors.danger} />
@@ -278,7 +266,7 @@ export default function RegisterScreen() {
               </View>
             ) : null}
             <Button
-              title={submitting ? 'Registering...' : 'Register'}
+              title={submitting ? 'Creating account...' : 'Register'}
               onPress={() => void submit()}
               loading={submitting}
               disabled={!configured || submitting}
@@ -296,10 +284,10 @@ const styles = StyleSheet.create({
   formCard: { padding: 18 },
   section: { fontSize: 14, fontWeight: '700', marginBottom: 14 },
   sectionSpaced: { marginTop: 4 },
+  passwordHint: { fontSize: 11, lineHeight: 16, marginTop: -7, marginBottom: 12 },
   nameRow: { flexDirection: 'row', gap: 12 },
   middleName: { flex: 1 },
   extension: { width: 108 },
-  supportHint: { fontSize: 12, lineHeight: 17, marginTop: -7, marginBottom: 11 },
   privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, borderRadius: 9, padding: 9, marginBottom: 12 },
   privacyText: { flex: 1, fontSize: 10, lineHeight: 15 },
   locationRetry: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: -8, marginBottom: 8 },
@@ -309,14 +297,5 @@ const styles = StyleSheet.create({
   smsVerifiedPill: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 14 },
   submitErrorBox: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 12 },
   submitErrorText: { flex: 1, fontSize: 12, lineHeight: 17 },
-  successContainer: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
-  successCard: { width: '100%', maxWidth: 460, padding: 26, alignItems: 'center', gap: 12 },
-  successBadge: { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
-  successEyebrow: { fontSize: 11, fontWeight: '900', letterSpacing: 1.1 },
-  successTitle: { fontSize: 22, fontWeight: '800', textAlign: 'center', letterSpacing: -0.4 },
-  successSubtitle: { fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 6 },
-  successSummary: { width: '100%', borderWidth: 1, borderRadius: 14, padding: 14, gap: 10, marginBottom: 8 },
-  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  summaryText: { fontSize: 13, fontWeight: '600', flex: 1 },
   link: { fontSize: 14, textAlign: 'center', fontWeight: '600', padding: 14 },
 });

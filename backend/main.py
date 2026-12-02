@@ -15,13 +15,12 @@ from urllib.request import Request as UrlRequest, urlopen
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from firebase_admin import auth
 from pydantic import BaseModel, Field
 
 from .evacuation_ai import generate_evacuation_plan
 from .iot_water_sensor import MIN_SUSTAINED_MS, classify_water_distance
 from .sentinel_data import FirebaseDataSource, IncidentNotFound
-from .verification import send_email_otp, send_sms_otp, verify_email_otp, verify_sms_otp
+from .verification import VerificationRateLimited, send_email_otp, send_sms_otp, verify_email_otp, verify_sms_otp
 
 
 app = FastAPI(
@@ -221,6 +220,8 @@ def api_send_email(request: EmailSendRequest) -> dict[str, bool]:
     try:
         send_email_otp(request.email)
         return {"sent": True}
+    except VerificationRateLimited as error:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(error)) from None
     except RuntimeError as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None
 

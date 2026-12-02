@@ -8,10 +8,11 @@ import { Modal, Linking, Platform, Pressable, StyleSheet, Text, Vibration, View 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { isRealtimeDatabaseConfigured, realtimeDb } from '../lib/firebase';
 import { deviceAlertAuth, deviceAlertDatabase } from '../lib/deviceAlertSession';
-import { clearDeliveredEmergencyNotifications, prepareAlertNotifications, triggerLocalEmergencyNotification } from '../lib/notifications';
+import { clearDeliveredEmergencyNotifications, prepareAlertNotifications } from '../lib/notifications';
 import { isAllClearBroadcast, isEvacuationRouteTrigger } from '../lib/responderService';
 import type { SafetyBroadcast, WarningLevel } from '../lib/responderService';
 import { useAuth } from '../providers/AuthProvider';
+import { useOnboarding } from '../providers/OnboardingProvider';
 import { useTheme } from '../theme';
 
 type CitizenAlert = { id: string; title: string; message: string; category: string; kind: 'broadcast'; warningLevel?: WarningLevel; routeTrigger?: boolean; allClear?: boolean };
@@ -27,6 +28,7 @@ function reportBroadcastListenerError(error: Error) {
 
 export function CitizenPushRegistration() {
   const { user, loading: authLoading, responderAuthorized } = useAuth();
+  const { completed: onboardingCompleted, loading: onboardingLoading } = useOnboarding();
   const { colors } = useTheme();
   const playerRef = useRef<AudioPlayer | null>(null);
   const [alertQueue, setAlertQueue] = useState<CitizenAlert[]>([]);
@@ -63,17 +65,6 @@ export function CitizenPushRegistration() {
     setAlertQueue(queue => queue.some(item => item.id === next.id) ? queue : [...queue, next]);
 
     if (!next.allClear) {
-      void triggerLocalEmergencyNotification({
-        title: next.title,
-        body: next.message,
-        data: {
-          kind: 'broadcast',
-          broadcastId: next.id.replace('broadcast:', ''),
-          category: next.category,
-          warningLevel: next.warningLevel ?? 'yellow',
-          routeTrigger: Boolean(next.routeTrigger),
-        },
-      });
       if (Platform.OS !== 'web') {
         try {
           Vibration.vibrate([0, 500, 250, 500], true);
@@ -134,7 +125,7 @@ export function CitizenPushRegistration() {
   };
 
   useEffect(() => {
-    if (authLoading || responderAuthorized) return;
+    if (authLoading || onboardingLoading || !onboardingCompleted || responderAuthorized) return;
     if (!realtimeDb) return;
     let active = true;
     let responseSub: { remove: () => void } | null = null;
@@ -186,7 +177,7 @@ export function CitizenPushRegistration() {
         if (!notifications || !active) return;
         responseSub = notifications.addNotificationResponseReceivedListener(response => {
           const data = response.notification.request.content.data;
-          if (data?.kind === 'broadcast' && (data?.routeTrigger === true || data?.category === 'Evacuation route' || data?.warningLevel === 'red')) router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: String(data?.broadcastId ?? Date.now()) } });
+          if (data?.kind === 'broadcast' && (data?.routeTrigger === true || data?.routeTrigger === 'true' || data?.category === 'Evacuation route' || data?.warningLevel === 'red')) router.push({ pathname: '/(tabs)/map', params: { evacuationRoute: '1', triggerId: String(data?.broadcastId ?? Date.now()) } });
           else if (data?.kind === 'broadcast') router.push('/notifications');
         });
         if (!granted || !isRealtimeDatabaseConfigured) return;
@@ -272,7 +263,7 @@ export function CitizenPushRegistration() {
       responseSub?.remove();
       stopAuth();
     };
-  }, [user, authLoading, responderAuthorized, enqueueAlert]);
+  }, [user, authLoading, onboardingLoading, onboardingCompleted, responderAuthorized, enqueueAlert]);
 
   useEffect(() => {
     if (!alert || alert.allClear) return;

@@ -7,14 +7,15 @@ import { logout, refreshEmailVerification as refreshVerification, reserveExistin
 
 const INACTIVITY_LIMIT_MS = 24 * 60 * 60 * 1000;
 
-type AuthContextValue = { user: User | null; loading: boolean; configured: boolean; emailVerified: boolean; responderAuthorized: boolean; registrationInProgress: boolean; setRegistrationInProgress: (value: boolean) => void; refreshEmailVerification: () => Promise<boolean> };
-const AuthContext = createContext<AuthContextValue>({ user: null, loading: true, configured: false, emailVerified: false, responderAuthorized: false, registrationInProgress: false, setRegistrationInProgress: () => undefined, refreshEmailVerification: async () => false });
+type AuthContextValue = { user: User | null; loading: boolean; configured: boolean; emailVerified: boolean; responderAuthorized: boolean; registrationInProgress: boolean; registrationEmailSent: boolean | null; setRegistrationInProgress: (value: boolean) => void; setRegistrationEmailSent: (value: boolean | null) => void; refreshEmailVerification: () => Promise<boolean> };
+const AuthContext = createContext<AuthContextValue>({ user: null, loading: true, configured: false, emailVerified: false, responderAuthorized: false, registrationInProgress: false, registrationEmailSent: null, setRegistrationInProgress: () => undefined, setRegistrationEmailSent: () => undefined, refreshEmailVerification: async () => false });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [emailVerified, setEmailVerified] = useState(false);
   const [responderAuthorized, setResponderAuthorized] = useState(false);
   const [registrationInProgress, setRegistrationInProgress] = useState(false);
+  const [registrationEmailSent, setRegistrationEmailSent] = useState<boolean | null>(null);
   const registrationInProgressRef = useRef(false);
   const [loading, setLoading] = useState(isFirebaseConfigured);
 
@@ -38,6 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         identityUid = currentUser?.uid ?? null;
         if (shouldMigrateIdentity) {
           setResponderAuthorized(false);
+          if (!registrationInProgressRef.current) setRegistrationEmailSent(null);
         }
         setUser(currentUser);
         setEmailVerified(Boolean(currentUser?.emailVerified));
@@ -71,11 +73,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!auth?.currentUser) return false;
     const verified = await refreshVerification();
     setEmailVerified(verified);
+    if (verified) setRegistrationEmailSent(null);
     setUser(auth.currentUser);
     return verified;
   }, []);
 
-  const value = useMemo(() => ({ user, loading, configured: isFirebaseConfigured, emailVerified, responderAuthorized, registrationInProgress, setRegistrationInProgress: updateRegistrationInProgress, refreshEmailVerification }), [user, loading, emailVerified, responderAuthorized, registrationInProgress, updateRegistrationInProgress, refreshEmailVerification]);
+  const value = useMemo(() => ({ user, loading, configured: isFirebaseConfigured, emailVerified, responderAuthorized, registrationInProgress, registrationEmailSent, setRegistrationInProgress: updateRegistrationInProgress, setRegistrationEmailSent, refreshEmailVerification }), [user, loading, emailVerified, responderAuthorized, registrationInProgress, registrationEmailSent, updateRegistrationInProgress, refreshEmailVerification]);
   return <AuthContext.Provider value={value}><SessionSecurityGuard user={user}>{children}</SessionSecurityGuard></AuthContext.Provider>;
 }
 

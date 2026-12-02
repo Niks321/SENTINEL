@@ -3,6 +3,7 @@ const FIREBASE_AUTH_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/acco
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const PAGE_SIZE = 40;
 const GOOGLE_SCOPES = [
+  'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/firebase.database',
   'https://www.googleapis.com/auth/firebase.messaging',
 ].join(' ');
@@ -207,6 +208,7 @@ async function dispatchBroadcast(broadcastId, cursor, env) {
 
   let sent = 0;
   let failed = 0;
+  const failureReasons = {};
   const fcmResults = [];
   for (let offset = 0; offset < firebaseTokens.length; offset += 6) {
     const batch = firebaseTokens.slice(offset, offset + 6);
@@ -219,15 +221,29 @@ async function dispatchBroadcast(broadcastId, cursor, env) {
     if (result.ok) sent++;
     else {
       failed++;
+      let code = `HTTP_${result.status}`;
+      try {
+        const body = await result.clone().json();
+        if (typeof body?.error?.status === 'string') code = body.error.status;
+      } catch {
+        // Keep the HTTP status as the diagnostic if FCM returned no JSON body.
+      }
+      failureReasons[code] = (failureReasons[code] || 0) + 1;
     }
   }
 
   const expoResults = await sendExpo(expoMessages);
-  sent += expoResults.filter(ticket => ticket.status === 'ok').length;
-  failed += expoResults.filter(ticket => ticket.status === 'error').length;
+  for (const ticket of expoResults) {
+    if (ticket.status === 'ok') sent++;
+    else {
+      failed++;
+      const code = typeof ticket.details?.error === 'string' ? ticket.details.error : 'EXPO_ERROR';
+      failureReasons[code] = (failureReasons[code] || 0) + 1;
+    }
+  }
 
   const nextCursor = cursor + page.length < registrations.length ? cursor + page.length : null;
-  return { sent, failed, nextCursor, total: registrations.length };
+  return { sent, failed, nextCursor, total: registrations.length, failureReasons };
 }
 
 export default {

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useTheme } from '../theme';
+import { authPalette } from './AuthScreenLayout';
 
 export type SelectOption = { label: string; value: string };
 
@@ -16,10 +17,12 @@ type Props = {
   hint?: string;
   error?: string;
   searchable?: boolean;
+  variant?: 'default' | 'auth';
 };
 
-export function SelectField({ label, placeholder, value, options, onSelect, disabled, loading, hint, error, searchable = false }: Props) {
+export function SelectField({ label, placeholder, value, options, onSelect, disabled, loading, hint, error, searchable = false, variant = 'default' }: Props) {
   const { colors, spacing, radius, typography } = useTheme();
+  const isAuth = variant === 'auth';
   const [visible, setVisible] = useState(false);
   const [query, setQuery] = useState('');
   const selected = options.find(option => option.value === value);
@@ -34,15 +37,15 @@ export function SelectField({ label, placeholder, value, options, onSelect, disa
   };
 
   return <View style={{ marginBottom: spacing.base }}>
-    <Text style={[styles.label, { color: colors.text, fontSize: typography.body }]}>{label}</Text>
+    <Text style={[styles.label, { color: isAuth ? authPalette.navy : colors.text, fontSize: typography.body }]}>{label}</Text>
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled, expanded: visible }}
       disabled={disabled}
       onPress={() => setVisible(true)}
-      style={({ pressed }) => [styles.trigger, { borderColor: error ? colors.danger : colors.border, backgroundColor: colors.surface, borderRadius: radius.button, opacity: disabled ? 0.55 : pressed ? 0.8 : 1 }]}
+      style={({ pressed }) => [styles.trigger, { borderColor: error ? colors.danger : visible && isAuth ? authPalette.orange : isAuth ? authPalette.border : colors.border, backgroundColor: isAuth ? '#F8F9FC' : colors.surface, borderRadius: isAuth ? 12 : radius.button, opacity: disabled ? 0.55 : pressed ? 0.8 : 1 }]}
     >
-      <Text numberOfLines={1} style={[styles.value, { color: selected ? colors.text : colors.muted, fontSize: typography.body }]}>{selected?.label ?? placeholder}</Text>
+      <Text numberOfLines={1} style={[styles.value, { color: selected ? (isAuth ? authPalette.navy : colors.text) : colors.muted, fontSize: typography.body }]}>{selected?.label ?? placeholder}</Text>
       {loading ? <ActivityIndicator size="small" color={colors.primary} /> : <MaterialCommunityIcons name="chevron-down" size={22} color={colors.muted} />}
     </Pressable>
     {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.danger, fontSize: typography.caption }]}>{error}</Text> : null}

@@ -41,7 +41,7 @@ export async function loadNotificationsModule(): Promise<NotificationsModule | n
 
 export async function prepareAlertNotifications() {
   const notifications = await loadNotificationsModule();
-  if (!notifications) return { notifications: null, granted: false };
+  if (!notifications) return { notifications: null, granted: false, canAskAgain: false };
 
   if (Platform.OS === 'android') {
     await notifications.setNotificationChannelAsync(ALERT_CHANNEL_ID, {
@@ -67,7 +67,7 @@ export async function prepareAlertNotifications() {
   }
 
   const current = await notifications.getPermissionsAsync();
-  if (current.granted) return { notifications, granted: true };
+  if (current.granted) return { notifications, granted: true, canAskAgain: current.canAskAgain };
 
   try {
     const permission = await notifications.requestPermissionsAsync({
@@ -78,10 +78,10 @@ export async function prepareAlertNotifications() {
         allowCriticalAlerts: true,
       },
     });
-    return { notifications, granted: permission.granted };
+    return { notifications, granted: permission.granted, canAskAgain: permission.canAskAgain };
   } catch {
     const fallback = await notifications.requestPermissionsAsync();
-    return { notifications, granted: fallback.granted };
+    return { notifications, granted: fallback.granted, canAskAgain: fallback.canAskAgain };
   }
 }
 

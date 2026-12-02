@@ -1,68 +1,78 @@
-# SENTINEL Session Handoff (2026-12-01 / 2026-12-02)
+﻿# SENTINEL Project Handoff
 
-## 1. ESP32 Ultrasonic Water-Level Sensor & Auto-Broadcast
-- **Firmware:** `iot/esp32_ultrasonic_water_sensor/esp32_ultrasonic_water_sensor.ino`
-  - Sensor pins: HC-SR04 / JSN-SR04T on `TRIG_PIN = 5`, `ECHO_PIN = 18`.
-  - Uses median-of-5 filtering (`readFilteredDistanceCm()`) across `2.0–400.0 cm`.
-  - Enforces a **5-second sustained detection delay** (`SUSTAINED_DELAY_MS = 5000`) before sending `POST` to the backend, resetting immediately if water/object recedes or goes out of range (`distanceCm < 0`).
-  - Configured for Wi-Fi `BABIA HOME FIBER` (`SERVER_URL = "http://192.168.100.68:8000/v1/iot/water-level"`, `IOT_API_KEY = "sentinel-iot-2026"`).
-  - Non-blocking `http.setTimeout(4000)` and `ensureWifiConnected()` for standalone power-bank operation on the same LAN.
-- **Backend Classification & Endpoint:**
-  - `backend/iot_water_sensor.py`: `classify_water_distance(distance_cm)` maps sensor distance to SENTINEL levels:
-    - `> 100 cm`: `none` (Safe)
-    - `61–100 cm`: `yellow` (Prepare)
-    - `31–60 cm`: `orange` (Prepare to evacuate)
-    - `<= 30 cm`: `red` (Evacuate now, sets `routeTrigger: true`)
-  - `backend/main.py`: Added `POST /v1/iot/water-level` (`ingest_water_level`) protected by `X-IoT-Key` (`SENTINEL_IOT_API_KEY`).
-    - Requires `sustained_ms >= 2000` (`MIN_SUSTAINED_MS`).
-    - Respects `iotConfig/autoBroadcastEnabled` in Firebase RTDB (defaults to `true`).
-    - Writes to `broadcasts/{id}`, `latestBroadcast`, `activeWarning`, and `iotSensors/{sensor_id}` (with 60s same-level cooldown, immediate escalation on higher warning level).
-    - **Auto-All-Clear:** When `warning_level == "none"` and `activeWarning.updatedBy` starts with `"iot:"`, automatically resets `activeWarning.warningLevel` to `"none"` and publishes an `"All clear"` broadcast.
-- **Firebase Rules:** `database.rules.json`
-  - Added responder-only `.read` on `iotSensors` (`.write: false` for clients; backend Admin SDK writes it) and responder `.read`/`.write` on `iotConfig/autoBroadcastEnabled`.
-- **Admin/Responder UI:**
-  - `lib/responderService.ts`: Added `IotWaterSensor` type, `subscribeIotSensors`, `subscribeAutoBroadcastEnabled`, `setAutoBroadcastEnabled`.
-  - `components/ResponderBroadcastScreen.tsx`: Added the **Ultrasonic water sensor auto-broadcast** panel with live distance/level display, `Auto ON / Auto OFF` toggle, and inline `PERMISSION_DENIED` guidance if RTDB rules are not yet deployed.
+Updated: 2026-12-02 (registration verification and address fallbacks)
 
-## 2. Runtime Bug Fixes in Existing App Code
-- `lib/responderService.ts`: Made `isEvacuationRouteTrigger` and `isAllClearBroadcast` null-safe (`(item.category ?? '').trim()`) to fix `Cannot read properties of undefined (reading 'trim')`.
-- `app/notifications.tsx`: Made `distressNotice.status` and `distressNotice.message` null-safe before `.replace(...)` to fix `Cannot read properties of undefined (reading 'replace')`.
-- `.gitignore`: Added `*firebase-adminsdk*.json` so downloaded Firebase Admin service account JSON files are not committed.
+## Start here
 
-## 3. Android APK / EAS Build & App Icon Fixes
-- **EAS Config:** Created `eas.json` with `preview` (`android.buildType: "apk"`) and `production` (`android.buildType: "app-bundle"`).
-- **App Icon:** Generated `assets/icon.png` (1024x1024), `assets/splash-icon.png` (1024x1024), `assets/android-icon-foreground.png` (1024x1024 with adaptive-icon safe padding), and `assets/favicon.png` (48x48) from `assets/sentinel-logo.jpg` (used in `components/SplashAnimation.tsx`). Updated `app.json` `android.adaptiveIcon` to `backgroundColor: "#FBFBFB"`.
-- **Android R8 Crash Fix:** Added `plugins/withWorkManagerProguard.js` and registered it in `app.json` to keep `androidx.work.**`, `androidx.room.RoomDatabase`, and `androidx.work.impl.WorkDatabase_Impl` in `proguard-rules.pro` (fixes `java.lang.RuntimeException: Failed to create an instance of class androidx.work.impl.WorkDatabase.canonicalName` on release APK launch).
-- **EAS Env:** User ran `eas env:push --environment preview --path .env` (`Uploaded env file to preview.`).
+SENTINEL is an Expo Router / React Native emergency response app for residents and MDRRMO responders. It includes citizen alerts, maps, distress signals, evacuation centers, responder broadcasts, and an ESP32 water-level sensor integration.
 
-## 4. Verification Observed
-- `python -m unittest backend/tests/test_iot_water_sensor.py`: 4/4 passed.
-- `npx tsc --noEmit`: exited 0 (prior to the null-safe `.trim()`/`.replace()` edits; re-run `npm run typecheck` after any further TS changes).
-- `node -e "const p = require('./plugins/withWorkManagerProguard'); ..."`: confirmed plugin exports function and registers `mods.android.dangerous`.
+Before changing Expo, EAS, or React Native APIs, read the Expo major version from `package.json` and consult the matching Expo docs. This project is on Expo SDK 58. See the repository `AGENTS.md` for required commands and conventions. There is no `bun.lock`; use npm/npx commands.
 
-## 5. Pending / Operational Commands for Next Session
-### Background push notifications (required before Android delivery)
-- The free alternative is implemented in `workers/push-dispatcher/`. It sends directly to Android FCM from Cloudflare Workers and is invoked after manual broadcasts and IoT-created broadcasts. It avoids Firebase Functions and its Blaze billing requirement.
-- Firebase Android registration exists as `1:865835799423:android:723bdc94ab41f73b4c804a`; `google-services.json` is at the project root and `app.json` references it. Android clients now save native FCM tokens under `pushTokens/{uid}`.
-- Follow `workers/push-dispatcher/README.md` to create a dedicated Firebase service account, add its key and dispatch secrets to Cloudflare, deploy the Worker, and set its URL in the app's local/EAS environment and IoT backend environment.
-- Build and install a new Android APK after setting `EXPO_PUBLIC_SENTINEL_PUSH_DISPATCH_URL`; the existing installed APK cannot register native FCM tokens. Launch the new app once and allow notifications.
-- The Expo push route remains for iOS, which requires APNs credentials in EAS. Android may receive while backgrounded or swiped away; Android force-stop and disabled notification permission still prevent delivery until the user opens/enables the app again.
+## Current status
 
-1. **Run Backend Locally (when testing ESP32 on LAN):**
-   ```powershell
-   $env:SENTINEL_FIREBASE_DATABASE_URL="https://sentinel-a33d7-default-rtdb.asia-southeast1.firebasedatabase.app"
-   $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\2002AS\SENTINEL\my-app\sentinel-a33d7-firebase-adminsdk-fbsvc-b908669c54.json"
-   $env:SENTINEL_IOT_API_KEY="sentinel-iot-2026"
-   python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
-   ```
-   *(For standalone field use without a laptop on the LAN, deploy `backend/main.py` to a cloud host and update `SERVER_URL` in the `.ino` sketch.)*
-2. **Deploy Firebase RTDB Rules / Functions (if not yet deployed):**
-   ```powershell
-   npx firebase-tools deploy --only database
-   npx firebase-tools deploy --only functions
-   ```
-3. **Rebuild & Share APK (with `withWorkManagerProguard` + `.env` + SENTINEL icon):**
-   ```powershell
-   eas build -p android --profile preview
-   ```
-   *(If FCM push notifications are needed on standalone Android APKs, ensure `google-services.json` is added to the project root, referenced via `android.googleServicesFile` in `app.json`, and FCM V1 credentials are configured via `eas credentials -p android`.)*
+- Background Android push uses a free Cloudflare Worker that sends directly through Firebase Cloud Messaging (FCM); Firebase Functions are not required.
+- Worker URL: `https://sentinel-push-dispatcher.bniksur.workers.dev`
+- Latest known Worker deployment: `1e4526e7-8eb3-448f-88be-4f597150bc91`.
+- The Worker had been unable to read Firebase Realtime Database tokens because its OAuth scope list omitted `userinfo.email`. That scope was added alongside `firebase.database` and `firebase.messaging`, and the Worker was redeployed. A database access check then succeeded and two registered Android tokens passed FCM dry-run validation. No live notification was sent as part of that validation.
+- Manual responder broadcasts use the Worker. The local IoT backend was previously missing `SENTINEL_PUSH_DISPATCH_URL` and `SENTINEL_PUSH_DISPATCH_SECRET`; sensor-created broadcasts will not push until those are set to the Worker URL and the same dispatch secret stored in Cloudflare. The secret cannot be retrieved from Cloudflare; configure it from the secret source.
+- Current app config uses Android `versionCode` 5. Build 4 (`cadccf29-e0b2-479e-b0c6-ee7057621376`) predates the registration email-link and icon/splash updates. Build a new preview APK before sharing; there is no build 5 artifact yet.
+
+## Most recent app changes
+
+- `app/onboarding.tsx`: refreshed the four-step citizen onboarding, added a sensor -> MDRRMO -> residents response flow, household preparedness details, screen transitions, staggered card entrance animations, and a gently pulsing logo.
+- On the final onboarding step, tapping **Evacuation Alerts** calls the native notification permission API. Tapping **Location & Geofence** requests foreground location permission. The tiles show the current OS permission state and refresh when the app returns from phone Settings. If the OS will not show a permission dialog again, the tile offers **Open Settings**.
+- **Continue - Register** navigates to registration; it does not request permissions itself. Users request permissions with the two permission tiles.
+- Location permission currently requests foreground access only. Do not describe this as background location tracking. Expo Go and web previews cannot register the native FCM push path; verify push using a standalone installed Android APK.
+- `providers/OnboardingProvider.tsx`: completion key is now `sentinel.onboarding.completed.v3`, so existing installs see the refreshed onboarding once after upgrading.
+- `lib/notifications.ts`: `prepareAlertNotifications()` returns `canAskAgain` for permission UI handling.
+- `app/(auth)/register.tsx`: registration keeps the existing form, assistance dropdown, static `+63` phone prefix, and strong-password validation. Tapping **Register** creates the Firebase Auth user/profile and sends Firebase Auth's built-in verification email link (configured under Firebase Console > Authentication > Templates > Email address verification), then routes directly to `app/(auth)/verify-email.tsx`. No custom OTP sender or Firebase Functions are needed.
+- Address selectors load the chosen town/city's dependent PSGC barangay list. The primary PSGC Cloud lookup has a PSGC GitLab mirror fallback, each request times out after six seconds, and the barangay field remains a searchable dropdown. If both sources fail, a retry control is shown rather than switching to free text.
+- Firebase's built-in template sends a link, not a numeric code. Registration keeps the new user signed in on the confirmation screen; tapping the link and returning to SENTINEL, then pressing **I've verified my email**, reloads the account and checks `emailVerified`. The confirmation screen explains inbox/spam checks, displays a one-minute resend countdown after successful sends, and shows a retry message if Firebase rejected the initial send. `AuthProvider` carries this initial-send result across the route change.
+- The profile's numeric code flow is phone/SMS (`lib/smsVerificationService.ts`); profile email verification also uses a link. Keep `SEMAPHORE_API_KEY` server-side for SMS.
+- `app.json` points to the transparent SENTINEL shield mark, transparent Android adaptive-icon background, and navy native splash config plugin. `app/_layout.tsx` no longer calls `SplashScreen.setOptions`, which warned in Expo Go. The app's `SplashAnimation` is separate. Expo Go does not reproduce standalone splash behavior; inspect the native splash on an installed build.
+- `expo-splash-screen` is installed at the SDK 58 compatible version.
+
+## Push notification architecture and test steps
+
+1. Install the latest completed APK and open SENTINEL once. Allow notification permission. This registers the Android FCM token under Firebase RTDB `pushTokens/{uid}` after sign-in/registration.
+2. Confirm `EXPO_PUBLIC_SENTINEL_PUSH_DISPATCH_URL` is set in `.env` and EAS `preview` environment before building. The current Worker URL is listed above.
+3. Create a responder broadcast and check the response for push delivery/failure counts. The Worker returns sanitized failure reason counts; it does not expose credentials.
+4. For IoT alerts, configure `SENTINEL_PUSH_DISPATCH_URL` and `SENTINEL_PUSH_DISPATCH_SECRET` in the backend host environment. The secret must match Cloudflare Worker configuration.
+5. If notification permission was previously denied, use the onboarding tile's **Open Settings** action and enable notifications for SENTINEL.
+
+Android notifications should be tested while the app is backgrounded or swiped away, not force-stopped from Android Settings. Android force-stop blocks delivery until the app is opened again. A browser tab is a separate Web Push implementation and is not covered by native FCM.
+
+Relevant files:
+
+- Worker: `workers/push-dispatcher/src/index.js`
+- Worker setup/secrets: `workers/push-dispatcher/README.md`
+- Client token registration: `components/CitizenPushRegistration.tsx`
+- Notification setup: `lib/notifications.ts`
+- Broadcast dispatch calls: `lib/responderService.ts`, `components/ResponderBroadcastScreen.tsx`
+- IoT endpoint: `backend/main.py`
+- Sensor classification: `backend/iot_water_sensor.py`
+- Sensor firmware: `iot/esp32_ultrasonic_water_sensor/esp32_ultrasonic_water_sensor.ino`
+
+## IoT water sensor
+
+- Firmware reads an HC-SR04 / JSN-SR04T sensor on TRIG pin 5 and ECHO pin 18; it applies median-of-five filtering and a five-second sustained detection delay.
+- Backend endpoint: `POST /v1/iot/water-level`, protected by `X-IoT-Key` / `SENTINEL_IOT_API_KEY`.
+- Distance thresholds in `backend/iot_water_sensor.py`: over 100 cm = safe/none; 61-100 cm = yellow/prepare; 31-60 cm = orange/prepare to evacuate; 30 cm or less = red/evacuate.
+- Backend checks `iotConfig/autoBroadcastEnabled`, writes broadcast and sensor state, applies cooldown to same-level alerts, and escalates immediately for a higher warning. It can publish an all-clear broadcast when an IoT-origin warning recedes.
+- Responder UI in `components/ResponderBroadcastScreen.tsx` includes live sensor status and an auto-broadcast toggle. Firebase RTDB rules in `database.rules.json` must be deployed for responder access to sensor/config nodes.
+- Firmware Wi-Fi credentials, API keys, service-account JSON, and dispatch secrets must come from local ignored files or environment variables. Do not copy secrets into this handoff or commit them.
+
+## Builds and verification
+
+- EAS preview profile in `eas.json` creates an internal Android APK. Production profile creates an Android App Bundle.
+- Registration uses the Firebase Auth email verification template and does not require a Blaze upgrade. The Firebase Functions deployment attempt failed on Spark; those Functions are not part of mobile registration. Unverified signed-in accounts are routed to `app/(auth)/verify-email.tsx` until the link is confirmed and the user refreshes verification status.
+- Backend unit tests previously run: `python -m unittest backend/tests/test_iot_water_sensor.py` (4 passed). Re-run if backend/sensor code changes; no need to rerun for UI-only edits unless requested.
+- To build/share these latest UI and native icon/splash changes, set `EXPO_PUBLIC_SENTINEL_PUSH_DISPATCH_URL` in the app environment and run `eas build --platform android --profile preview`. The new Android build number is 5.
+- To deploy RTDB rules if needed: `npx firebase-tools deploy --only database`.
+- Deploy Worker changes from `workers/push-dispatcher` using Wrangler after checking its README and confirming the correct secrets are configured.
+
+## Security and project notes
+
+- Never print or commit `.env`, Firebase service-account JSON, Cloudflare secrets, or private signing credentials.
+- Use the Cloudflare Worker for push dispatch only. Keep Semaphore API keys server-side; Firebase Auth handles registration email links.
+- Android notifications require a standalone build with native Firebase configuration from `google-services.json`. Expo Go is not a valid FCM test environment on this SDK.

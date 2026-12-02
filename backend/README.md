@@ -18,7 +18,11 @@ The API currently limits each responder to 30 assessment/review requests per min
 
 Run unit tests from the repository root with `python -m unittest backend.tests.test_ai_assessment`. The tests cover message extraction, incomplete/ambiguous details, negation, stale data, priority criteria, and duplicate/conflicting reports.
 
-Set `EXPO_PUBLIC_SENTINEL_ASSESSMENT_API_URL` to the deployed API base URL in the Expo build environment. The API verifies the caller's Firebase ID token and responder claims on every assessment and review request. Assessment review notes are stored in `responderAssessmentAudit`, which client Firestore rules deny; the backend Admin SDK writes only the review action, note, actor, and incident references.
+Set `EXPO_PUBLIC_SENTINEL_ASSESSMENT_API_URL` to the deployed API base URL in the app's local `.env` and EAS build environment. Web development on `localhost` defaults to `http://localhost:8000`; native builds need a reachable API URL. The FastAPI service retains optional SMS/email verification endpoints for backend use; mobile registration email verification uses Firebase Auth's built-in verification link. Configure `RESEND_API_KEY` as a **backend-only** environment secret for FastAPI email use. Never put it in an `EXPO_PUBLIC_` variable or the mobile app. Codes expire after 10 minutes; sending is limited to once per email per minute and verification allows five attempts. The current challenge store is process memory, so a server restart invalidates outstanding codes and a multi-instance deployment needs a shared store.
+
+Mobile registration creates the Firebase Auth account and uses Firebase Auth's built-in `sendEmailVerification` email template. No Resend key, Cloudflare email endpoint, or Firebase Functions deployment is required for this link-based verification flow. After tapping the link, users can sign in; the app refreshes the Firebase user to read the verified status. The push-dispatcher Worker remains only for push notifications.
+
+The API verifies the caller's Firebase ID token and responder claims on every assessment and review request. Assessment review notes are stored in `responderAssessmentAudit`, which client Firestore rules deny; the backend Admin SDK writes only the review action, note, actor, and incident references.
 
 ## Data and model boundaries
 
